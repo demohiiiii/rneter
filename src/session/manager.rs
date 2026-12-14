@@ -686,6 +686,45 @@ impl SshConnectionManager {
         client_guard.upload_file(&upload).await
     }
 
+    /// Execute a command directly over an SSH `exec` channel (without PTY) using a structured request/context pair.
+    ///
+    /// Prefer this for non-interactive Linux / Unix commands where protocol-level exit codes
+    /// and separated `stdout` / `stderr` are desired without shell wrapping or prompt parsing.
+    pub async fn exec_with_context(
+        &self,
+        request: ConnectionRequest,
+        command: impl Into<String>,
+        timeout: Option<Duration>,
+        context: ExecutionContext,
+    ) -> Result<ExecOutput, ConnectError> {
+        self.exec_with_optional_recorder(request, command.into(), timeout, context, None)
+            .await
+    }
+
+    /// Execute a command directly over an SSH `exec` channel on the isolated connection bound to `recorder`.
+    pub async fn exec_with_recorder_and_context(
+        &self,
+        request: ConnectionRequest,
+        command: impl Into<String>,
+        timeout: Option<Duration>,
+        context: ExecutionContext,
+        recorder: SessionRecorder,
+    ) -> Result<ExecOutput, ConnectError> {
+        self.exec_with_optional_recorder(request, command.into(), timeout, context, Some(recorder))
+            .await
+    }
+
+    async fn exec_with_optional_recorder(
+        &self,
+        request: ConnectionRequest,
+        command: String,
+        timeout: Option<Duration>,
+        context: ExecutionContext,
+        recorder: Option<SessionRecorder>,
+    ) -> Result<ExecOutput, ConnectError> {
+        client::exec::run_once(request, &command, timeout, context, recorder.as_ref()).await
+    }
+
     /// Gets a cached SSH client with recording using a structured request/context pair.
     ///
     /// Use this when you want full recording output.

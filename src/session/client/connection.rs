@@ -1,3 +1,4 @@
+use super::super::security::LegacyHostKeyFallback;
 use super::super::*;
 use crate::device::{
     merge_terminal_prompt_fragments, normalize_terminal_output, terminal_fragment_has_pua,
@@ -92,11 +93,7 @@ pub(super) fn connect_ssh_with_legacy_host_key_fallback<'a>(
         let Some(fallback) = legacy_host_key_fallback(&error) else {
             return Err(error);
         };
-        let preferred = match fallback {
-            LegacyHostKeyFallback::SshRsa => security_options.ssh_rsa_fallback_preferred(),
-            LegacyHostKeyFallback::SshDss => security_options.ssh_dss_fallback_preferred(),
-        };
-        let Some(preferred) = preferred else {
+        let Some(preferred) = security_options.legacy_host_key_fallback_preferred(fallback) else {
             return Err(error);
         };
 
@@ -137,39 +134,12 @@ fn remaining_connect_timeout(total: Duration, elapsed: Duration) -> Option<Durat
     (!remaining.is_zero()).then_some(remaining)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LegacyHostKeyFallback {
-    SshRsa,
-    SshDss,
-}
-
 fn legacy_host_key_fallback(error: &ConnectError) -> Option<LegacyHostKeyFallback> {
-    let ConnectError::Ssh2StageError {
-        source: async_ssh2_tokio::Error::SshError(source),
-        ..
-    } = error
-    else {
-        return None;
-    };
-
-    match source {
-        russh::Error::SshKey(russh::keys::ssh_key::Error::Encoding(
-            russh::keys::ssh_encoding::Error::MpintEncoding,
-        )) => Some(LegacyHostKeyFallback::SshRsa),
-        russh::Error::NoCommonAlgo {
-            kind: russh::AlgorithmKind::Key,
-            theirs,
+    match error {
+        ConnectError::Ssh2StageError {
+            source: async_ssh2_tokio::Error::SshError(source),
             ..
-        } if theirs.iter().any(|algorithm| algorithm == "ssh-rsa") => {
-            Some(LegacyHostKeyFallback::SshRsa)
-        }
-        russh::Error::NoCommonAlgo {
-            kind: russh::AlgorithmKind::Key,
-            theirs,
-            ..
-        } if theirs.iter().any(|algorithm| algorithm == "ssh-dss") => {
-            Some(LegacyHostKeyFallback::SshDss)
-        }
+        } => LegacyHostKeyFallback::for_error(source),
         _ => None,
     }
 }

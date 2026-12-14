@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rneter::device::{DeviceHandlerConfig, input_rule, prompt_rule, transition_rule};
+use rneter::session::interactive::{HostKeyStatus, InteractiveConnection, KnownHosts, SshEndpoint};
 use rneter::session::{
     CmdJob, Command, ConnectionMode, ConnectionPoolConfig, HookAction, RollbackPolicy,
     SessionEvent, SessionRecordLevel, SessionRecorder, SessionReplayer, SshConnectionManager,
@@ -18,6 +19,42 @@ use rneter::session::{
 use rneter::testkit::{
     DEFAULT_ENABLE_PASSWORD, DevicePersona, ERROR_COMMAND, FakeSshDevice, FaultInjection,
 };
+
+#[tokio::test]
+async fn interactive_first_use_requires_approval_then_recognizes_the_same_device() {
+    let device = FakeSshDevice::spawn(DevicePersona::builtin("linux").unwrap())
+        .await
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("known_hosts");
+    let endpoint = SshEndpoint {
+        host: device.addr().ip().to_string(),
+        port: device.port(),
+        user: device.persona().username.clone(),
+    };
+    let connect = || {
+        InteractiveConnection::connect(endpoint.clone(), KnownHosts::new(&path), Default::default())
+    };
+    let mut first = connect().await.unwrap();
+    assert_eq!(first.host_identity().status, HostKeyStatus::FirstUse);
+    assert!(matches!(
+        first
+            .authenticate_password(&device.persona().password)
+            .await,
+        Err(rneter::error::ConnectError::HostKeyNotTrusted(_))
+    ));
+    assert!(!path.exists());
+    first.accept_host_key().unwrap();
+    assert!(
+        first
+            .authenticate_password(&device.persona().password)
+            .await
+            .unwrap()
+    );
+    let second = connect().await.unwrap();
+    assert_eq!(second.host_identity().status, HostKeyStatus::Known);
+    assert_eq!(first.host_identity(), second.host_identity());
+}
 
 struct TempKeyFile {
     path: PathBuf,

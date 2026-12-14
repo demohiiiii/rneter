@@ -1,6 +1,7 @@
 mod command;
 mod connection;
 mod detect;
+pub(super) mod exec;
 mod transfer;
 mod tx;
 

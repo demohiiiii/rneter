@@ -78,17 +78,9 @@ impl ConnectionSecurityOptions {
         }
     }
 
-    pub(super) fn ssh_rsa_fallback_preferred(&self) -> Option<Preferred> {
-        self.legacy_host_key_fallback_preferred(config::LEGACY_SSH_RSA_KEY_TYPES)
-    }
-
-    pub(super) fn ssh_dss_fallback_preferred(&self) -> Option<Preferred> {
-        self.legacy_host_key_fallback_preferred(config::LEGACY_SSH_DSS_KEY_TYPES)
-    }
-
-    fn legacy_host_key_fallback_preferred(
+    pub(super) fn legacy_host_key_fallback_preferred(
         &self,
-        key_types: &'static [Algorithm],
+        fallback: LegacyHostKeyFallback,
     ) -> Option<Preferred> {
         if self.level != SecurityLevel::LegacyCompatible {
             return None;
@@ -96,7 +88,7 @@ impl ConnectionSecurityOptions {
 
         Some(Preferred {
             kex: Cow::Borrowed(config::LEGACY_KEX_ORDER),
-            key: Cow::Borrowed(key_types),
+            key: Cow::Borrowed(fallback.key_types()),
             cipher: Cow::Borrowed(config::LEGACY_CIPHERS),
             mac: Cow::Borrowed(config::LEGACY_MAC_ALGORITHMS),
             compression: Cow::Borrowed(config::DEFAULT_COMPRESSION_ALGORITHMS),
@@ -104,9 +96,44 @@ impl ConnectionSecurityOptions {
     }
 }
 
+/// The host-key algorithms permitted on an explicit compatibility retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LegacyHostKeyFallback {
+    SshRsa,
+    SshDss,
+}
+
+impl LegacyHostKeyFallback {
+    pub(super) fn for_error(error: &russh::Error) -> Option<Self> {
+        match error {
+            russh::Error::SshKey(russh::keys::ssh_key::Error::Encoding(
+                russh::keys::ssh_encoding::Error::MpintEncoding,
+            )) => Some(Self::SshRsa),
+            russh::Error::NoCommonAlgo {
+                kind: russh::AlgorithmKind::Key,
+                theirs,
+                ..
+            } if theirs.iter().any(|algorithm| algorithm == "ssh-rsa") => Some(Self::SshRsa),
+            russh::Error::NoCommonAlgo {
+                kind: russh::AlgorithmKind::Key,
+                theirs,
+                ..
+            } if theirs.iter().any(|algorithm| algorithm == "ssh-dss") => Some(Self::SshDss),
+            _ => None,
+        }
+    }
+
+    pub(super) fn key_types(self) -> &'static [Algorithm] {
+        match self {
+            Self::SshRsa => config::LEGACY_SSH_RSA_KEY_TYPES,
+            Self::SshDss => config::LEGACY_SSH_DSS_KEY_TYPES,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ConnectionSecurityOptions, SecurityLevel};
+    use super::{ConnectionSecurityOptions, LegacyHostKeyFallback, SecurityLevel};
     use async_ssh2_tokio::ServerCheckMethod;
     use russh::keys::Algorithm;
     use russh::{cipher, kex, mac};
@@ -164,22 +191,22 @@ mod tests {
     fn only_legacy_profile_can_retry_with_sha1_ssh_rsa() {
         assert!(
             ConnectionSecurityOptions::secure_default()
-                .ssh_rsa_fallback_preferred()
+                .legacy_host_key_fallback_preferred(LegacyHostKeyFallback::SshRsa)
                 .is_none()
         );
         assert!(
             ConnectionSecurityOptions::balanced()
-                .ssh_rsa_fallback_preferred()
+                .legacy_host_key_fallback_preferred(LegacyHostKeyFallback::SshRsa)
                 .is_none()
         );
 
         let preferred = ConnectionSecurityOptions::legacy_compatible()
-            .ssh_rsa_fallback_preferred()
+            .legacy_host_key_fallback_preferred(LegacyHostKeyFallback::SshRsa)
             .expect("legacy profile should allow the compatibility retry");
         assert_eq!(preferred.key.as_ref(), &[Algorithm::Rsa { hash: None }]);
 
         let preferred = ConnectionSecurityOptions::legacy_compatible()
-            .ssh_dss_fallback_preferred()
+            .legacy_host_key_fallback_preferred(LegacyHostKeyFallback::SshDss)
             .expect("legacy profile should preserve DSA-only compatibility");
         assert_eq!(preferred.key.as_ref(), &[Algorithm::Dsa]);
     }

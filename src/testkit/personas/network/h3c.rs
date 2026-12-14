@@ -1,7 +1,4 @@
 //! Virtual-device personas for the `h3c_comware` and `hp_comware` templates.
-//!
-//! Both templates treat any line containing `%` (or `^`) as a device error,
-//! so canned outputs must avoid those characters entirely.
 
 use crate::error::ConnectError;
 use crate::templates;
@@ -14,7 +11,7 @@ pub(crate) fn h3c_comware() -> Result<DevicePersona, ConnectError> {
         "enable",
         &[("enable", "<H3C>"), ("config", "[H3C]")],
     )
-    .with_error_reply("testkit % forced failure")
+    .with_error_reply("% Unrecognized command found at '^' position.")
     .with_canned_reply(
         "display version",
         "H3C Comware Software, Version 7.1.070, Release 6555P01\n\
@@ -25,6 +22,8 @@ pub(crate) fn h3c_comware() -> Result<DevicePersona, ConnectError> {
         "display current-configuration",
         "#\n\
          sysname H3C\n\
+         password-control length enable\n\
+         description \"99% link ^ primary\"\n\
          #\n\
          interface GigabitEthernet1/0/1\n \
          port link-mode bridge\n\
@@ -49,7 +48,7 @@ pub(crate) fn hp_comware() -> Result<DevicePersona, ConnectError> {
         "enable",
         &[("enable", "<HP>"), ("config", "[HP]")],
     )
-    .with_error_reply("testkit % forced failure")
+    .with_error_reply("% Unrecognized command found at '^' position.")
     .with_canned_reply(
         "display version",
         "HPE Comware Software, Version 7.1.045, Release 2432P06\n\

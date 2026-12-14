@@ -94,6 +94,14 @@ impl DeviceHandler {
         self.match_prompt(index)
     }
 
+    /// Checks if a line matches one of the template's pagination (`--More--`) patterns.
+    pub fn read_more(&self, line: &str) -> bool {
+        let sanitized_line = sanitize_terminal_text(line);
+        let prompt_line = latest_terminal_fragment(&sanitized_line);
+        let (index, _, _) = self.line2state(prompt_line, false);
+        index == 1
+    }
+
     /// Checks if a complete line should be held and matched with a following prompt.
     pub fn read_prompt_prefix(&self, line: &str) -> bool {
         let Some(prompt_prefix_regex) = self.prompt_prefix_regex.as_ref() else {

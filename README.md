@@ -17,6 +17,7 @@
 - [File Transfers](#file-transfers)
 - [Command Flows and Interaction](#command-flows-and-interaction)
 - [Connection Security](#connection-security)
+- [Interactive SSH, Telnet, and Direct Exec](#interactive-ssh-telnet-and-direct-exec)
 - [SSH Authentication](#ssh-authentication)
 - [Terminal Output Encoding](#terminal-output-encoding)
 - [Reconnect and Retry](#reconnect-and-retry)
@@ -49,6 +50,8 @@
 - **Lifecycle Hooks**: Declarative setup and cleanup operations after connect, before disconnect, and around state transitions
 - **Template Autodetect**: Rank built-in templates by scored probe matches before creating a full state-machine session
 - **SFTP File Uploads**: Upload local files to remote hosts that expose the SSH `sftp` subsystem
+- **Interactive Shells**: Run raw SSH/PTY sessions or Telnet shells alongside the pooled device-command API
+- **Direct SSH Exec**: Execute non-interactive commands with separate stdout/stderr and protocol exit status
 - **Multiline Commands**: Split newline-separated command text into independently tracked device operations or preserve it as one command
 - **Full Output Diagnostics**: Inspect echoed commands and device syntax-error context through `Output.all`
 - **Maximum Compatibility**: Supports a wide range of SSH algorithms including legacy protocols for older devices
@@ -502,6 +505,88 @@ offers a deprecated host-key algorithm, or returns the non-canonical ECDSA
 required `ssh-rsa` (SHA-1) or `ssh-dss` algorithm and emits a `WARN` log after
 the fallback succeeds. `Secure` and `Balanced` never perform this downgrade.
 Host-key verification remains unchanged during the retry.
+
+## Interactive SSH, Telnet, and Direct Exec
+
+These APIs are available in the repository and have not yet been released on crates.io.
+
+For terminal applications that own their terminal emulator, `session::interactive` exposes an
+unpooled SSH transport and raw PTY shell. A first-use SSH fingerprint is reported before any
+authentication data is sent; the application must obtain explicit operator approval and call
+`accept_host_key()` before authenticating. Changed keys are rejected. Pass a caller-selected
+fingerprint-store path to `KnownHosts`; this store uses `host:port algorithm SHA256:fingerprint`
+records rather than OpenSSH's hashed `known_hosts` format.
+
+```rust
+use rneter::session::interactive::{
+    HostKeyStatus, InteractiveConnection, InteractiveOptions, KnownHosts, PtySize, SshEndpoint,
+};
+
+let mut connection = InteractiveConnection::connect(
+    "admin@192.0.2.10:22".parse::<SshEndpoint>()?,
+    KnownHosts::new("./known_hosts.rneter"),
+    InteractiveOptions::default(),
+)
+.await?;
+
+let identity = connection.host_identity().clone();
+if identity.status == HostKeyStatus::FirstUse {
+    println!("Verify {} {} and type yes to accept", identity.algorithm, identity.fingerprint);
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !answer.trim().eq_ignore_ascii_case("yes") {
+        return Err("host key was not accepted".into());
+    }
+    connection.accept_host_key()?;
+}
+
+if !connection.authenticate_password("password").await? {
+    return Err("SSH authentication failed".into());
+}
+
+let shell = connection
+    .open_shell(
+        "xterm-256color",
+        PtySize { cols: 100, rows: 30, width: 0, height: 0 },
+    )
+    .await?;
+```
+
+Check the fingerprint through a trusted channel before typing `yes`. Repeat this check on first use
+of each hop. `connect_via()` opens a verified SSH connection through an
+already authenticated jump connection. `TelnetShell` offers raw Telnet I/O and NAWS resizing, but
+Telnet is unencrypted and provides no server identity verification; use it only on a trusted path.
+`SessionLogWriter` can append raw bytes or remove ANSI/VT sequences and add timestamps.
+
+For non-interactive Unix commands, the direct SSH `exec` API avoids PTY allocation, prompt parsing,
+and shell status-marker wrapping. It returns stdout, stderr, and the protocol exit status separately:
+
+```rust
+use rneter::session::{ConnectionRequest, ExecutionContext, MANAGER};
+
+let result = MANAGER
+    .exec_with_context(
+        ConnectionRequest::new(
+            "admin".into(),
+            "192.0.2.10".into(),
+            22,
+            "password".into(),
+            None,
+            rneter::templates::linux()?,
+        ),
+        "uname -a",
+        None,
+        ExecutionContext::default(),
+    )
+    .await?;
+println!("{}", result.stdout);
+```
+
+Manager calls use a separate connection with a 60-second default deadline covering connection setup,
+channel creation and execution. `SharedSshClient::exec()` and `exec_with_timeout()` run on a
+caller-held SSH client. `templates::interactive::DeviceObserver` passively interprets a terminal
+session and proposes templates without sending probes. `session::profiles` provides atomic,
+line-safe persistence for caller-managed connection profiles and confirmed device templates.
 
 ## SSH Authentication
 

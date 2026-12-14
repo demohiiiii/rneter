@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### New Features
+
+- Added unpooled interactive SSH connections and raw PTY shells with explicit first-use host-key approval, changed-key rejection, private-key/agent/password authentication, keepalives, and jump-host tunnels.
+- Added raw Telnet shell I/O with option negotiation, terminal type reporting, and NAWS resize support.
+- Added direct SSH `exec` operations with separate stdout/stderr streams, exit status and signal reporting, an overall timeout, and optional session recording.
+- Added passive `DeviceObserver` template recognition for existing terminal sessions, plus caller-managed persistent connection profiles and confirmed device-template records.
+- Expanded the optional `testkit` with SSH exec-only server behavior and regression coverage for shell syntax, Telnet negotiation, host-key verification, and interactive logs.
+
+### Behavior and Security
+
+- Interactive SSH credentials and shell requests are blocked until the first-use fingerprint is explicitly accepted; a changed key for a saved endpoint is rejected. The caller supplies the fingerprint-store path.
+- Telnet remains cleartext and does not provide server identity verification; use it only on trusted network paths.
+- Exit-status capture now uses per-command markers and compound-shell wrapping for comments, multiline input, and background commands. Device error matching is narrower so ordinary configuration lines containing `%` or `^` are not automatically treated as failures.
+- Session log markers reject control characters to prevent forged or terminal-active records.
+
+### Migration Notes
+
+- `FaultInjection` gained the public `reject_shell` field. Callers constructing it with a struct literal must initialize this field or use `FaultInjection::new()` and its builder methods.
+- `exec_with_context()` opens a separate, uncached SSH connection. Prefer it for non-interactive commands that need protocol-level exit codes; it does not use templates, PTYs, or shell prompt handling.
+- Interactive SSH uses a separate caller-managed fingerprint format and does not reuse the legacy connection manager's host-key configuration. Applications must implement an explicit first-use confirmation UI.
+
 ## [0.5.3] - 2026-10-16
 
 ### New Features

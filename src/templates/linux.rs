@@ -20,23 +20,31 @@ pub fn linux() -> Result<DeviceHandler, ConnectError> {
 /// Exports the underlying handler configuration for the Linux template.
 pub fn linux_handler_config() -> DeviceHandlerConfig {
     let user_prompts = [
-        r"^[^\s]+\$\s*$",          // user$
-        r"^[^\s]+@[^\s]+\$\s*$",   // user@host$
-        r"^[^\s@]+@.+\$\s*$",      // user@host path$
-        r"^[^\s@]+@.+>\s*$",       // fish: user@host path>
-        r"^\[[^\]]+\]\$\s*$",      // [user@host]$
-        r"^\[[^\]]+\]\s+.+\$\s*$", // [host] path$
-        r"^\[[^\]]+\]\s+.+>\s*$",  // fish: [host] path>
-        r"^\$\s*$",                // $
+        r"^[^\s]+\$\s*$",                          // user$
+        r"^[^\s]+@[^\s]+\$\s*$",                   // user@host$
+        r"^[^\s@]+@.+\$\s*$",                      // user@host path$
+        r"^[^\s@]+@.+%\s*$",                       // zsh: user@host path%
+        r"^[^\s@]+@.+>\s*$",                       // fish: user@host path>
+        r"^\[[^\]]+\]\$\s*$",                      // [user@host]$
+        r"^\[[^\]]+\]%\s*$",                       // zsh: [user@host]%
+        r"^\[[^\]]+\]\s+.+\$\s*$",                 // [host] path$
+        r"^\[[^\]]+\]\s+.+>\s*$",                  // fish: [host] path>
+        r"^(?:\([^)\s]+\)\s+)+[^\s@]+@.+\$\s*$",   // (venv) user@host:~$
+        r"^(?:\([^)\s]+\)\s+)+[^\s@]+@.+[%>]\s*$", // (venv) user@host ~ % / >
+        r"^(?:\([^)\s]+\)\s+)+\[[^\]]+\]\$\s*$",   // (base) [user@host ~]$
+        r"^[^\s].*\s[❯➜]\s*$",                     // starship / oh-my-zsh: ~/proj ❯
+        r"^\$\s*$",                                // $
     ];
     let root_prompts = [
-        r"^[^\s]+#\s*$",          // root#
-        r"^root@[^\s]+#\s*$",     // root@host#
-        r"^[^\s@]+@.+#\s*$",      // root@host path#
-        r"^\[root@[^\]]+\]#\s*$", // [root@host]#
-        r"^\[[^\]]+\]\s+.+#\s*$", // fish: [host] path#
-        r"^\[[^\]]+\]#\s*$",      // [host]#
-        r"^#\s*$",                // #
+        r"^[^\s]+#\s*$",                        // root#
+        r"^root@[^\s]+#\s*$",                   // root@host#
+        r"^[^\s@]+@.+#\s*$",                    // root@host path#
+        r"^\[root@[^\]]+\]#\s*$",               // [root@host]#
+        r"^\[[^\]]+\]\s+.+#\s*$",               // fish: [host] path#
+        r"^\[[^\]]+\]#\s*$",                    // [host]#
+        r"^(?:\([^)\s]+\)\s+)+[^\s@]+@.+#\s*$", // (base) root@host:~#
+        r"^(?:\([^)\s]+\)\s+)+\[[^\]]+\]#\s*$", // (base) [root@host ~]#
+        r"^#\s*$",                              // #
     ];
 
     DeviceHandlerConfig {
@@ -60,12 +68,17 @@ pub fn linux_handler_config() -> DeviceHandlerConfig {
         more_regex: vec![
             r"--More--".to_string(),
             r"\(END\)".to_string(),
+            r"^lines \d+-\d+".to_string(),
             r"Press SPACE to continue".to_string(),
         ],
         error_regex: vec![
             r"^bash: .+: command not found".to_string(),
             r"^-bash: .+: command not found".to_string(),
+            r"^zsh: .+: command not found".to_string(),
+            r"^sh: .+: not found".to_string(),
+            r"^fish: Unknown command:".to_string(),
             r"^sudo: .+: command not found".to_string(),
+            r"sudo: a password is required".to_string(),
             r"Permission denied".to_string(),
             r"Operation not permitted".to_string(),
             r"No such file or directory".to_string(),
@@ -264,5 +277,33 @@ mod tests {
 
         assert!(wrapped.contains(LINUX_EXIT_CODE_MARKER));
         assert!(wrapped.contains("\"$status\""));
+    }
+
+    #[test]
+    fn linux_template_recognizes_venv_zsh_and_starship_prompts() {
+        let mut handler = linux().expect("create linux template");
+
+        for prompt in [
+            "(venv) ubuntu@web01:~/app$ ",
+            "(base) [ops@node1 ~]$ ",
+            "adam@workstation ~/proj % ",
+            "~/proj ❯ ",
+        ] {
+            assert!(
+                handler.read_prompt(prompt),
+                "expected user prompt to match: {prompt:?}"
+            );
+            handler.read(prompt);
+            assert_eq!(handler.current_state(), "user");
+        }
+
+        for prompt in ["(base) root@web01:/root# ", "(venv) [root@node1 ~]# "] {
+            assert!(
+                handler.read_prompt(prompt),
+                "expected root prompt to match: {prompt:?}"
+            );
+            handler.read(prompt);
+            assert_eq!(handler.current_state(), "root");
+        }
     }
 }

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 pub fn hillstone_config() -> DeviceHandlerConfig {
     DeviceHandlerConfig {
         prompt: vec![
-            prompt_rule("Enable", &[r"^[^()]+#\s*$"]),
+            prompt_rule("Enable", &[r"^[^()]+(?:\(M\))?#\s*$"]),
             prompt_rule("Config", &[r"^.+\(config.*\)\s*#\s*$"]),
         ],
         write: vec![input_rule(
@@ -30,12 +30,13 @@ pub fn hillstone_config() -> DeviceHandlerConfig {
         )],
         more_regex: vec![r"\s*--More--\s*".to_string()],
         error_regex: vec![
-            r".+\^.+".to_string(),
-            r".+%.+".to_string(),
-            r"Error:.+".to_string(),
-            r"错误：.+".to_string(),
-            r".+doesn't exist.+".to_string(),
-            r".+does not exist.+".to_string(),
+            r"(?m)^\s*\^-{2,}.+".to_string(),
+            r"(?m)^\s*\^\s*$".to_string(),
+            r"(?m)^\s*%\s+.+".to_string(),
+            r"(?m)^\s*Error:.+".to_string(),
+            r"(?m)^\s*错误：.+".to_string(),
+            r#"(?m)^[^"']*doesn't exist\b"#.to_string(),
+            r#"(?m)^[^"']*does not exist\b"#.to_string(),
             r"Object group with given name exists with different type.".to_string(),
         ],
         edges: vec![
@@ -68,6 +69,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ha_prompt_distinguishes_enable_and_config() {
+        let mut handler = hillstone().unwrap();
+        for (prompt, state) in [
+            ("SG-6000# ", "enable"),
+            ("SG-6000(M)# ", "enable"),
+            ("SG-6000(M)(config)# ", "config"),
+        ] {
+            assert!(handler.read_prompt(prompt), "{prompt:?}");
+            handler.read(prompt);
+            assert_eq!(handler.current_state(), state);
+        }
+        assert!(!handler.read_prompt("SG-6000(M)# show version"));
+    }
+
+    #[test]
     fn hillstone_template_disables_paging_after_connect() {
         let config = hillstone_config();
         assert_eq!(config.hooks.after_connect.len(), 1);
@@ -92,6 +108,24 @@ mod tests {
             let mut handler = hillstone().expect("create Hillstone handler");
             handler.read(output);
             assert!(handler.error(), "output should be an error: {output:?}");
+        }
+    }
+
+    #[test]
+    fn show_config_lines_with_percent_or_caret_are_not_errors() {
+        for line in [
+            "  password cipher \"$1$ab^cd%ef\"",
+            "  cpu-usage threshold 80%",
+            "  description \"99.9% uptime ^ primary\"",
+            "  banner login ^CWelcome^C",
+            "  rule name \"allow_Error:log\"",
+        ] {
+            let mut handler = hillstone().expect("create Hillstone handler");
+            handler.read(line);
+            assert!(
+                !handler.error(),
+                "config line should not be an error: {line:?}"
+            );
         }
     }
 }

@@ -41,7 +41,10 @@ pub fn huawei_config() -> DeviceHandlerConfig {
             ),
         ],
         more_regex: vec![r"\s*---- More ----\s*".to_string()],
-        error_regex: vec![r"Error: .+$".to_string(), r"\^$".to_string()],
+        error_regex: vec![
+            r"(?m)^\s*Error: .+$".to_string(),
+            r"(?m)^\s*\^\s*$".to_string(),
+        ],
         edges: vec![
             transition_rule("Enable", "system-view", "Config", false, false),
             transition_rule("Config", "exit", "Enable", true, false),

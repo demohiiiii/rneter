@@ -6,6 +6,7 @@
 mod catalog;
 mod detect;
 mod detect_profile;
+pub mod interactive;
 mod linux;
 mod network;
 mod registry;

@@ -381,17 +381,52 @@ fn raw_line_has_command_redraw_marker(
 #[derive(Debug)]
 struct StreamCommandEchoFilter {
     sent_command: String,
+    expected_lines: Vec<String>,
+    matched_line_index: usize,
     active: bool,
     pending_echo_line: bool,
 }
 
 impl StreamCommandEchoFilter {
     fn new(sent_command: &str) -> Self {
+        let expected_lines = if sent_command.contains('\n') {
+            sent_command
+                .lines()
+                .map(|line| normalize_whitespace(line.trim()))
+                .filter(|line| !line.is_empty())
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             sent_command: sent_command.to_string(),
+            expected_lines,
+            matched_line_index: 0,
             active: true,
             pending_echo_line: false,
         }
+    }
+
+    fn matches_expected_multiline_echo(&mut self, rendered: &str) -> bool {
+        let Some(expected) = self.expected_lines.get(self.matched_line_index) else {
+            return false;
+        };
+        let stripped = rendered
+            .trim()
+            .strip_prefix("> ")
+            .unwrap_or_else(|| rendered.trim());
+        let normalized = normalize_whitespace(stripped);
+        if normalized == *expected
+            || (!expected.is_empty() && normalized.contains(expected))
+            || rendered_line_is_command_echo(stripped, expected)
+        {
+            self.matched_line_index += 1;
+            if self.matched_line_index >= self.expected_lines.len() {
+                self.active = false;
+            }
+            return true;
+        }
+        false
     }
 
     fn should_drop_line(&mut self, raw_line: &str) -> bool {
@@ -409,6 +444,20 @@ impl StreamCommandEchoFilter {
         }
 
         let rendered = terminal_render_line(raw_line);
+        if !self.expected_lines.is_empty() {
+            if self.matches_expected_multiline_echo(&rendered) {
+                trace!(
+                    "Dropping multiline command echo line from stream: rendered={rendered:?}, controls={:?}, raw={raw_line:?}",
+                    terminal_control_summary(raw_line)
+                );
+                return true;
+            }
+            if !rendered.trim().is_empty() {
+                self.active = false;
+            }
+            return false;
+        }
+
         if rendered_line_is_command_echo(&rendered, &self.sent_command)
             || raw_line_has_command_redraw_marker(raw_line, &rendered, &self.sent_command)
         {
@@ -481,21 +530,31 @@ fn extract_command_content(all: &str, sent_command: &str, prompt: Option<&str>) 
     trimmed.to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_command_output(
     handler: &DeviceHandler,
     clean_output: &str,
     raw_output: &str,
     fallback_success: bool,
     capture_exit_status: bool,
+    exit_marker: Option<&str>,
     sent_command: &str,
     prompt: Option<String>,
 ) -> Output {
     // Parse success/content from the filtered stream, while exposing the unfiltered
     // received transcript through `all` for troubleshooting command diagnostics.
-    let parsed =
-        handler.finalize_command_output(clean_output, fallback_success, capture_exit_status);
-    let parsed_all =
-        handler.finalize_command_output(raw_output, fallback_success, capture_exit_status);
+    let parsed = handler.finalize_command_output_with_marker(
+        clean_output,
+        fallback_success,
+        capture_exit_status,
+        exit_marker,
+    );
+    let parsed_all = handler.finalize_command_output_with_marker(
+        raw_output,
+        fallback_success,
+        capture_exit_status,
+        exit_marker,
+    );
     let content = extract_command_content(&parsed.output, sent_command, prompt.as_deref());
 
     Output {
@@ -737,7 +796,9 @@ impl SharedSshClient {
 
         while recv.try_recv().is_ok() {}
 
-        let sent_command = handler.prepare_command_for_execution(command, capture_exit_status);
+        let prepared = handler.prepare_command_with_marker(command, capture_exit_status);
+        let sent_command = prepared.command;
+        let exit_marker = prepared.exit_marker;
         let full_command = format!("{}\n", sent_command);
         self.sender.send(full_command).await?;
 
@@ -971,6 +1032,7 @@ impl SharedSshClient {
             &raw_output,
             success,
             capture_exit_status,
+            exit_marker.as_deref(),
             &sent_command,
             prompt_after,
         );
@@ -1579,6 +1641,7 @@ mod tests {
             raw_output,
             false,
             false,
+            None,
             sent_command,
             Some("router#".to_string()),
         );

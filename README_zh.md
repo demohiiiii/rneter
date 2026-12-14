@@ -15,6 +15,7 @@
 - [快速开始](#快速开始)
 - [Linux 主机管理](#linux-主机管理)
 - [连接安全](#连接安全)
+- [交互式 SSH、Telnet 与直接 Exec](#交互式-ssh-telnet-与直接-exec)
 - [SSH 认证方式](#ssh-认证方式)
 - [终端输出编码](#终端输出编码)
 - [重连与重试](#重连与重试)
@@ -49,6 +50,8 @@
 - **生命周期 Hook**：支持在连接后、断开前以及状态切换前后声明式执行准备/清理操作
 - **模板自动识别**：在创建完整状态机会话前，先对内置模板做探测打分和候选排序
 - **SFTP 文件上传**：可向开启 SSH `sftp` 子系统的远端主机上传本地文件
+- **交互式终端**：在连接池命令 API 之外，提供原始 SSH/PTY 和 Telnet Shell
+- **SSH 直接 Exec**：执行非交互命令并分别取得 stdout、stderr 与协议退出码
 - **多行命令执行**：可将换行命令拆分为独立设备操作，也可保留为一条命令执行
 - **完整回显诊断**：通过 `Output.all` 查看命令回显和设备语法错误上下文
 - **最大兼容性**：支持广泛的 SSH 算法，包括用于旧设备的传统协议
@@ -249,6 +252,84 @@ let _sender = MANAGER
 或者返回部分 Huawei 版本中存在的非规范 ECDSA `mpint` 编码，rneter 会使用所需的
 `ssh-rsa`（SHA-1）或 `ssh-dss` 算法重试一次，并在回退成功后输出 `WARN` 日志。
 `Secure` 和 `Balanced` 不会执行该降级；重试期间仍使用原有的主机密钥校验策略。
+
+## 交互式 SSH、Telnet 与直接 Exec
+
+本节介绍的 API 已在仓库源码中提供，尚未发布到 crates.io。
+
+对于自行管理终端模拟器的应用，`session::interactive` 提供非连接池 SSH 传输和原始 PTY
+Shell。首次连接时会先报告主机指纹，不会提前发送认证凭据；应用必须取得操作者明确确认后再调用
+`accept_host_key()`。已保存的密钥发生变化时会拒绝连接。`KnownHosts` 使用调用方指定的路径，文件格式为
+`host:port algorithm SHA256:fingerprint`，并非 OpenSSH 的哈希 `known_hosts` 格式。
+
+```rust
+use rneter::session::interactive::{
+    HostKeyStatus, InteractiveConnection, InteractiveOptions, KnownHosts, PtySize, SshEndpoint,
+};
+
+let mut connection = InteractiveConnection::connect(
+    "admin@192.0.2.10:22".parse::<SshEndpoint>()?,
+    KnownHosts::new("./known_hosts.rneter"),
+    InteractiveOptions::default(),
+)
+.await?;
+
+let identity = connection.host_identity().clone();
+if identity.status == HostKeyStatus::FirstUse {
+    println!("请核对主机密钥 {} {}，输入 yes 接受", identity.algorithm, identity.fingerprint);
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !answer.trim().eq_ignore_ascii_case("yes") {
+        return Err("未接受主机密钥".into());
+    }
+    connection.accept_host_key()?;
+}
+
+if !connection.authenticate_password("password").await? {
+    return Err("SSH authentication failed".into());
+}
+
+let shell = connection
+    .open_shell(
+        "xterm-256color",
+        PtySize { cols: 100, rows: 30, width: 0, height: 0 },
+    )
+    .await?;
+```
+
+首次连接每一跳时，都应通过可信渠道核对指纹后再输入 `yes`。`connect_via()` 可经已认证的跳板
+连接到另一个经过主机密钥校验的 SSH 端点。`TelnetShell` 支持原始 I/O 和 NAWS 窗口大小协商，但 Telnet
+不加密，也不验证服务器身份，只应在可信网络路径上使用。`SessionLogWriter` 可追加原始字节，或去除 ANSI/VT
+控制序列并附加时间戳。
+
+对于非交互式 Unix 命令，可以使用直接 SSH `exec` API；它不分配 PTY、不做提示符匹配或 Shell 状态标记包装，
+并分别返回 stdout、stderr 和 SSH 协议退出码：
+
+```rust
+use rneter::session::{ConnectionRequest, ExecutionContext, MANAGER};
+
+let result = MANAGER
+    .exec_with_context(
+        ConnectionRequest::new(
+            "admin".into(),
+            "192.0.2.10".into(),
+            22,
+            "password".into(),
+            None,
+            rneter::templates::linux()?,
+        ),
+        "uname -a",
+        None,
+        ExecutionContext::default(),
+    )
+    .await?;
+println!("{}", result.stdout);
+```
+
+管理器每次 Exec 使用独立连接，默认总超时为 60 秒，覆盖建连、打开通道和执行命令。
+持有连接的客户端还可调用 `SharedSshClient::exec()` 和 `exec_with_timeout()`。`templates::interactive::DeviceObserver`
+可被动解释终端会话并建议模板，而不会主动发送探测命令。`session::profiles` 提供原子、行安全的连接档案和
+已确认设备模板持久化接口。
 
 ## SSH 认证方式
 

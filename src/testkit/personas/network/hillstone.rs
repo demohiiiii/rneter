@@ -1,7 +1,4 @@
 //! Virtual-device persona for the `hillstone_stoneos` template.
-//!
-//! The template treats any line containing `%` (or `^`) as a device error,
-//! so canned outputs must avoid those characters entirely.
 
 use crate::error::ConnectError;
 use crate::templates;
@@ -14,7 +11,7 @@ pub(crate) fn hillstone_stoneos() -> Result<DevicePersona, ConnectError> {
         "enable",
         &[("enable", "SG-6000#"), ("config", "SG-6000(config)#")],
     )
-    .with_error_reply("testkit % forced failure")
+    .with_error_reply("         ^-----unrecognized keyword make-error")
     .with_challenge("save", "Save configuration, are you sure? [y]/n: ", "y")
     .with_canned_reply(
         "show version",
@@ -26,6 +23,8 @@ pub(crate) fn hillstone_stoneos() -> Result<DevicePersona, ConnectError> {
         "show configuration",
         "Building configuration..\n\
          hostname \"SG-6000\"\n\
+         cpu-usage threshold 80%\n\
+         banner login ^CWelcome^C\n\
          interface ethernet0/0\n  \
          zone \"trust\"\n  \
          ip address 192.168.1.1 255.255.255.0\n\

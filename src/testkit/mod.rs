@@ -127,6 +127,8 @@ pub struct FaultInjection {
     pub reject_auth_attempts: usize,
     /// Delay applied before responding to each complete command line.
     pub command_delay: Duration,
+    /// Reject interactive shell requests while still allowing SSH exec channels.
+    pub reject_shell: bool,
     /// Exact logical commands to disconnect on, mapped to remaining attempts.
     pub disconnect_commands: HashMap<String, usize>,
 }
@@ -152,6 +154,12 @@ impl FaultInjection {
     /// Delays the response to every complete command line by `duration`.
     pub fn with_command_delay(mut self, duration: Duration) -> Self {
         self.command_delay = duration;
+        self
+    }
+
+    /// Rejects PTY and shell requests but continues to serve direct SSH exec channels.
+    pub fn with_rejected_shell(mut self, reject: bool) -> Self {
+        self.reject_shell = reject;
         self
     }
 
@@ -405,6 +413,7 @@ struct EngineSpec {
     banner: String,
     auth_delay: Duration,
     command_delay: Duration,
+    reject_shell: bool,
     remaining_auth_rejections: AtomicUsize,
     remaining_command_disconnects: Mutex<HashMap<String, usize>>,
 }
@@ -461,6 +470,7 @@ impl EngineSpec {
             banner: format!("Welcome to fake {} device", persona.name),
             auth_delay: persona.faults.auth_delay,
             command_delay: persona.faults.command_delay,
+            reject_shell: persona.faults.reject_shell,
             remaining_auth_rejections: AtomicUsize::new(persona.faults.reject_auth_attempts),
             remaining_command_disconnects: Mutex::new(persona.faults.disconnect_commands.clone()),
         })
@@ -527,7 +537,7 @@ struct PendingPager {
     pager_prompt: String,
     pages: Vec<String>,
     next_page: usize,
-    wants_marker: bool,
+    exit_marker: Option<String>,
 }
 
 enum LineAction {
@@ -542,6 +552,7 @@ struct ScriptedHandler {
     state: String,
     pending: Option<PendingChallenge>,
     pending_pager: Option<PendingPager>,
+    compound_lines: Option<Vec<String>>,
     line_buffer: String,
     /// Set after a `\r`-terminated line so a following `\n` (from a `\r\n`
     /// pair split across packets) is not treated as an extra empty command.
@@ -557,6 +568,7 @@ impl ScriptedHandler {
             state,
             pending: None,
             pending_pager: None,
+            compound_lines: None,
             line_buffer: String::new(),
             skip_leading_lf: false,
         }
@@ -603,20 +615,30 @@ impl ScriptedHandler {
         }
     }
 
-    /// Splits a shell exit-status wrapped line into its core command.
-    fn unwrap_exit_status_command<'a>(&self, line: &'a str) -> (&'a str, bool) {
-        if let Some(marker) = self.spec.exit_marker.as_deref()
-            && line.contains(marker)
-            && let Some(idx) = line.find("; printf '")
-        {
-            return (&line[..idx], true);
-        }
-        (line, false)
+    /// Extracts the dynamic exit-status marker printed by `printf '\n<marker>%s:__\n'`.
+    fn extract_exit_marker(&self, printf_tail: &str) -> Option<String> {
+        let prefix = self.spec.exit_marker.as_deref()?;
+        let start = printf_tail.find(prefix)?;
+        let rest = &printf_tail[start..];
+        let end = rest.find("%s")?;
+        Some(rest[..end].to_string())
     }
 
-    fn marker_line(&self, code: i32) -> String {
-        let marker = self.spec.exit_marker.as_deref().unwrap_or_default();
-        format!("{marker}{code}{EXIT_STATUS_SUFFIX}\r\n")
+    /// Splits a shell exit-status wrapped line into its core command and dynamic marker.
+    fn unwrap_exit_status_command<'a>(&self, line: &'a str) -> (&'a str, Option<String>) {
+        if let Some(idx) = line.find("; printf '")
+            && let Some(dynamic_marker) = self.extract_exit_marker(&line[idx..])
+        {
+            return (&line[..idx], Some(dynamic_marker));
+        }
+        (line, None)
+    }
+
+    fn marker_line(&self, exit_marker: Option<&str>, code: i32) -> String {
+        match exit_marker {
+            Some(marker) => format!("{marker}{code}{EXIT_STATUS_SUFFIX}\r\n"),
+            None => String::new(),
+        }
     }
 
     fn handle_pager_response(&mut self, response: &str) -> LineAction {
@@ -639,11 +661,7 @@ impl ScriptedHandler {
             self.pending_pager = Some(pager);
             LineAction::Reply(format!("\r\n{body}\r\n{pager_prompt}"))
         } else {
-            let marker = if pager.wants_marker {
-                self.marker_line(0)
-            } else {
-                String::new()
-            };
+            let marker = self.marker_line(pager.exit_marker.as_deref(), 0);
             LineAction::Reply(format!(
                 "\r\n{body}\r\n{marker}{}",
                 self.spec.prompt(&self.state)
@@ -654,7 +672,40 @@ impl ScriptedHandler {
     /// Processes one received line and returns the device action.
     fn handle_line(&mut self, raw_line: &str) -> LineAction {
         let line = raw_line.trim_end_matches(['\r', '\n']);
-        let (core, wants_marker) = self.unwrap_exit_status_command(line);
+
+        if let Some(mut collected) = self.compound_lines.take() {
+            let trimmed = line.trim();
+            if (trimmed.starts_with("}; printf '") || trimmed.starts_with("end; printf '"))
+                && let Some(dynamic_marker) = self.extract_exit_marker(trimmed)
+            {
+                let core = collected.join("\n");
+                return self.execute_command(&core, line, Some(dynamic_marker));
+            }
+            collected.push(line.to_string());
+            self.compound_lines = Some(collected);
+            return LineAction::Reply(format!("{line}\r\n"));
+        }
+
+        if self.pending.is_none()
+            && self.pending_pager.is_none()
+            && self.spec.exit_marker.is_some()
+            && matches!(line.trim(), "{" | "begin")
+        {
+            self.compound_lines = Some(Vec::new());
+            return LineAction::Reply(format!("{line}\r\n"));
+        }
+
+        let (core, exit_marker) = self.unwrap_exit_status_command(line);
+        let core = core.to_string();
+        self.execute_command(&core, line, exit_marker)
+    }
+
+    fn execute_command(
+        &mut self,
+        core: &str,
+        echo_line: &str,
+        exit_marker: Option<String>,
+    ) -> LineAction {
         let core = core.to_string();
         self.log
             .lock()
@@ -684,7 +735,7 @@ impl ScriptedHandler {
             });
         }
 
-        let echo = format!("{line}\r\n");
+        let echo = format!("{echo_line}\r\n");
 
         if core.is_empty() {
             return LineAction::Reply(format!("\r\n{}", self.spec.prompt(&self.state)));
@@ -720,11 +771,7 @@ impl ScriptedHandler {
         }
 
         if core == ERROR_COMMAND {
-            let marker = if wants_marker {
-                self.marker_line(1)
-            } else {
-                String::new()
-            };
+            let marker = self.marker_line(exit_marker.as_deref(), 1);
             return LineAction::Reply(format!(
                 "{echo}{}\r\n{marker}{}",
                 self.spec.error_reply,
@@ -738,18 +785,14 @@ impl ScriptedHandler {
                 pager_prompt: reply.pager_prompt.clone(),
                 pages: reply.pages,
                 next_page: 1,
-                wants_marker,
+                exit_marker,
             });
             return LineAction::Reply(format!("{echo}{body}\r\n{}", reply.pager_prompt));
         }
 
         // Realistic vendor output for known commands (e.g. `show version`).
         if let Some(reply) = self.spec.canned.get(&core) {
-            let marker = if wants_marker {
-                self.marker_line(0)
-            } else {
-                String::new()
-            };
+            let marker = self.marker_line(exit_marker.as_deref(), 0);
             let body = reply.replace('\n', "\r\n");
             return LineAction::Reply(format!(
                 "{echo}{body}\r\n{marker}{}",
@@ -757,11 +800,7 @@ impl ScriptedHandler {
             ));
         }
 
-        let marker = if wants_marker {
-            self.marker_line(0)
-        } else {
-            String::new()
-        };
+        let marker = self.marker_line(exit_marker.as_deref(), 0);
         LineAction::Reply(format!(
             "{echo}{}\r\n{marker}{}",
             self.spec.benign_reply,
@@ -888,6 +927,10 @@ impl server::Handler for ScriptedHandler {
         _modes: &[(russh::Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if self.spec.reject_shell {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
         session.channel_success(channel)?;
         Ok(())
     }
@@ -897,11 +940,48 @@ impl server::Handler for ScriptedHandler {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if self.spec.reject_shell {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
         session.channel_success(channel)?;
         session.data(
             channel,
             format!("{}\r\n{}", self.spec.banner, self.spec.prompt(&self.state)),
         )?;
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let command = String::from_utf8_lossy(data).trim().to_string();
+        self.log
+            .lock()
+            .expect("fake device command log")
+            .push(command.clone());
+
+        session.channel_success(channel)?;
+        if !self.spec.command_delay.is_zero() {
+            tokio::time::sleep(self.spec.command_delay).await;
+        }
+
+        if command == ERROR_COMMAND {
+            session.extended_data(channel, 1, format!("{}\n", self.spec.error_reply))?;
+            session.exit_status_request(channel, 1)?;
+        } else if let Some(reply) = self.spec.canned.get(&command) {
+            session.data(channel, format!("{reply}\n"))?;
+            session.exit_status_request(channel, 0)?;
+        } else {
+            session.data(channel, format!("{}\n", self.spec.benign_reply))?;
+            session.exit_status_request(channel, 0)?;
+        }
+
+        session.eof(channel)?;
+        session.close(channel)?;
         Ok(())
     }
 

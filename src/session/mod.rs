@@ -224,10 +224,10 @@ impl SshAuthMethod {
         Self::KeyboardInteractive(responses)
     }
 
-    fn validate_private_key_data(
+    fn decode_private_key(
         key_data: &str,
         passphrase: Option<&str>,
-    ) -> Result<(), ConnectError> {
+    ) -> Result<russh::keys::PrivateKey, ConnectError> {
         let key = russh::keys::decode_secret_key(key_data, passphrase).map_err(|error| {
             ConnectError::InvalidSshAuth(format!("failed to decode private key: {error}"))
         })?;
@@ -237,7 +237,14 @@ impl SshAuthMethod {
                     .to_string(),
             ));
         }
-        Ok(())
+        Ok(key)
+    }
+
+    fn validate_private_key_data(
+        key_data: &str,
+        passphrase: Option<&str>,
+    ) -> Result<(), ConnectError> {
+        Self::decode_private_key(key_data, passphrase).map(drop)
     }
 
     /// Digest of the effective authentication material used for cached-
@@ -1131,6 +1138,26 @@ pub struct Output {
     pub prompt: Option<String>,
 }
 
+/// Result of executing a command directly over an SSH `exec` channel (without PTY).
+///
+/// Unlike interactive PTY execution ([`Output`]), SSH `exec` channels do not
+/// rely on prompt matching or command-string wrapping: standard output and
+/// standard error are separated by the SSH protocol, and the exit status is
+/// delivered via `exit-status` / `exit-signal`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct ExecOutput {
+    /// True when the remote process exited with status `0` and no terminating signal.
+    pub success: bool,
+    /// Process exit code reported by the SSH `exit-status` message, if received.
+    pub exit_code: Option<i32>,
+    /// Decoded standard output stream.
+    pub stdout: String,
+    /// Decoded standard error stream.
+    pub stderr: String,
+    /// Terminating signal name reported by SSH `exit-signal`, if any.
+    pub signal: Option<String>,
+}
+
 /// Detailed execution result for one concrete child step inside a session operation.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct SessionOperationStepOutput {
@@ -1334,7 +1361,9 @@ pub struct SshConnectionManager {
 mod client;
 mod fleet;
 mod hooks;
+pub mod interactive;
 mod manager;
+pub mod profiles;
 mod recording;
 mod security;
 mod transaction;

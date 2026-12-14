@@ -61,6 +61,30 @@ pub enum ConnectError {
     #[error("invalid command flow: {0}")]
     InvalidCommandFlow(String),
 
+    /// A previously recorded SSH endpoint presented a different host key.
+    #[error("SSH host key changed for {endpoint}: expected {expected}, received {received}")]
+    HostKeyChanged {
+        endpoint: String,
+        expected: String,
+        received: String,
+    },
+
+    /// Authentication was attempted before a first-use host key was explicitly accepted.
+    #[error("SSH host key has not been trusted for {0}")]
+    HostKeyNotTrusted(String),
+
+    /// The host-key store could not be read or updated.
+    #[error("SSH host key store {path}: {source}")]
+    HostKeyStore {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// The server rejected a request to start an interactive PTY or shell.
+    #[error("SSH server rejected {0}")]
+    InteractiveRequestRejected(&'static str),
+
     /// SSH authentication material could not be loaded or fingerprinted.
     #[error("invalid SSH authentication configuration: {0}")]
     InvalidSshAuth(String),
