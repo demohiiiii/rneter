@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse};
-use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey};
+use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect, MethodKind, cipher};
 use zeroize::Zeroizing;
 
@@ -156,7 +156,13 @@ struct HostKeyVerifier {
 impl client::Handler for HostKeyVerifier {
     type Error = ConnectError;
 
-    async fn check_server_key(&mut self, key: &PublicKey) -> Result<bool, Self::Error> {
+    async fn check_server_key(
+        &mut self,
+        key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let PublicKeyOrCertificate::PublicKey { key, .. } = key else {
+            return Ok(false);
+        };
         let algorithm = key.algorithm().to_string();
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
         let store = self.store.clone();
@@ -554,7 +560,7 @@ impl InteractiveConnection {
         };
         if key.algorithm().is_rsa() {
             return Err(ConnectError::InvalidSshAuth(
-                "in-process RSA private-key authentication is disabled because of RUSTSEC-2023-0071; use Ed25519/ECDSA, ssh-agent, or explicitly opt in through SshAuthMethod"
+                "interactive RSA private-key authentication is disabled by policy. Use Ed25519/ECDSA or ssh-agent"
                     .to_string(),
             ));
         }

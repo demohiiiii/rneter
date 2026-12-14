@@ -61,6 +61,8 @@
 
 ## Installation
 
+Building the current development branch requires Rust 1.89 or newer.
+
 Add this to your `Cargo.toml`:
 
 ```toml
@@ -637,10 +639,10 @@ Autodetect uses the same model through `DetectRequest::new_with_auth(...)`.
 Cached connections include the authentication method in their parameter
 fingerprint, so changing credentials always forces a fresh connection.
 
-In-process RSA private keys are rejected by default because the transitive
-`rsa` implementation is affected by `RUSTSEC-2023-0071` and has no fixed
-release. Prefer Ed25519/ECDSA keys or `SshAuthMethod::agent()`. A caller that
-accepts the advisory risk can explicitly opt in with
+The lockfile now selects `rsa` 0.10.0, which fixes `RUSTSEC-2023-0071`.
+In-process RSA private keys remain disabled by default. Prefer Ed25519/ECDSA
+keys or `SshAuthMethod::agent()`. For compatibility, the connection manager
+still allows explicit RSA opt-in through
 `SshAuthMethod::private_key_allow_vulnerable_rsa(...)` or
 `SshAuthMethod::private_key_file_allow_vulnerable_rsa(...)`.
 

@@ -102,14 +102,12 @@ pub enum SshAuthMethod {
         path: std::path::PathBuf,
         passphrase: Option<String>,
     },
-    /// Private key provided inline with explicit acceptance of
-    /// RUSTSEC-2023-0071 when the key is RSA.
+    /// Private key provided inline with explicit RSA opt-in.
     PrivateKeyAllowVulnerableRsa {
         key_data: String,
         passphrase: Option<String>,
     },
-    /// File-backed private key with explicit acceptance of
-    /// RUSTSEC-2023-0071 when the key is RSA.
+    /// File-backed private key with explicit RSA opt-in.
     PrivateKeyFileAllowVulnerableRsa {
         path: std::path::PathBuf,
         passphrase: Option<String>,
@@ -182,8 +180,7 @@ impl SshAuthMethod {
         }
     }
 
-    /// Private key authentication from inline key contents with explicit
-    /// acceptance of RUSTSEC-2023-0071 for RSA keys.
+    /// Private key authentication from inline key contents with explicit RSA opt-in.
     ///
     /// Prefer [`Self::private_key`] with Ed25519/ECDSA keys or
     /// `SshAuthMethod::agent()` where available.
@@ -197,8 +194,7 @@ impl SshAuthMethod {
         }
     }
 
-    /// File-backed private key authentication with explicit acceptance of
-    /// RUSTSEC-2023-0071 for RSA keys.
+    /// File-backed private key authentication with explicit RSA opt-in.
     ///
     /// Prefer [`Self::private_key_file`] with Ed25519/ECDSA keys or
     /// `SshAuthMethod::agent()` where available.
@@ -233,7 +229,7 @@ impl SshAuthMethod {
         })?;
         if key.algorithm().is_rsa() {
             return Err(ConnectError::InvalidSshAuth(
-                "in-process RSA private-key authentication is disabled because of RUSTSEC-2023-0071; use Ed25519/ECDSA, ssh-agent, or explicitly opt in through SshAuthMethod"
+                "in-process RSA private-key authentication is disabled by default. Use Ed25519/ECDSA, ssh-agent, or explicitly opt in through SshAuthMethod"
                     .to_string(),
             ));
         }

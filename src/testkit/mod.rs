@@ -491,7 +491,6 @@ impl EngineSpec {
             return false;
         }
 
-        // Keep Rust 1.88 support without using the deprecated `fetch_update` API.
         let mut remaining = self.remaining_auth_rejections.load(Ordering::SeqCst);
         loop {
             let Some(next) = remaining.checked_sub(1) else {
@@ -824,14 +823,10 @@ impl server::Handler for ScriptedHandler {
     async fn auth_publickey_offered(
         &mut self,
         user: &str,
-        public_key: &PublicKey,
+        offer: server::PublicKeyOffer<'_>,
     ) -> Result<Auth, Self::Error> {
         let credentials_valid = user == self.spec.username
-            && self
-                .spec
-                .authorized_public_keys
-                .iter()
-                .any(|authorized| authorized == public_key);
+            && self.spec.authorized_public_keys.contains(offer.public_key);
         if self.spec.accepts_auth(credentials_valid).await {
             Ok(Auth::Accept)
         } else {
@@ -842,14 +837,13 @@ impl server::Handler for ScriptedHandler {
     async fn auth_publickey(
         &mut self,
         user: &str,
-        public_key: &PublicKey,
+        verified: server::VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
         if user == self.spec.username
             && self
                 .spec
                 .authorized_public_keys
-                .iter()
-                .any(|authorized| authorized == public_key)
+                .contains(verified.public_key)
         {
             Ok(Auth::Accept)
         } else {

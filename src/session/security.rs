@@ -57,6 +57,7 @@ impl ConnectionSecurityOptions {
             SecurityLevel::Secure => Preferred {
                 kex: Cow::Borrowed(config::SECURE_KEX_ORDER),
                 key: Cow::Borrowed(config::SECURE_KEY_TYPES),
+                host_key_certificates: Cow::Borrowed(&[]),
                 cipher: Cow::Borrowed(config::SECURE_CIPHERS),
                 mac: Cow::Borrowed(config::SECURE_MAC_ALGORITHMS),
                 compression: Cow::Borrowed(config::DEFAULT_COMPRESSION_ALGORITHMS),
@@ -64,6 +65,7 @@ impl ConnectionSecurityOptions {
             SecurityLevel::Balanced => Preferred {
                 kex: Cow::Borrowed(config::BALANCED_KEX_ORDER),
                 key: Cow::Borrowed(config::BALANCED_KEY_TYPES),
+                host_key_certificates: Cow::Borrowed(&[]),
                 cipher: Cow::Borrowed(config::BALANCED_CIPHERS),
                 mac: Cow::Borrowed(config::BALANCED_MAC_ALGORITHMS),
                 compression: Cow::Borrowed(config::DEFAULT_COMPRESSION_ALGORITHMS),
@@ -71,6 +73,7 @@ impl ConnectionSecurityOptions {
             SecurityLevel::LegacyCompatible => Preferred {
                 kex: Cow::Borrowed(config::LEGACY_KEX_ORDER),
                 key: Cow::Borrowed(config::LEGACY_INITIAL_KEY_TYPES),
+                host_key_certificates: Cow::Borrowed(&[]),
                 cipher: Cow::Borrowed(config::LEGACY_CIPHERS),
                 mac: Cow::Borrowed(config::LEGACY_MAC_ALGORITHMS),
                 compression: Cow::Borrowed(config::DEFAULT_COMPRESSION_ALGORITHMS),
@@ -87,11 +90,8 @@ impl ConnectionSecurityOptions {
         }
 
         Some(Preferred {
-            kex: Cow::Borrowed(config::LEGACY_KEX_ORDER),
             key: Cow::Borrowed(fallback.key_types()),
-            cipher: Cow::Borrowed(config::LEGACY_CIPHERS),
-            mac: Cow::Borrowed(config::LEGACY_MAC_ALGORITHMS),
-            compression: Cow::Borrowed(config::DEFAULT_COMPRESSION_ALGORITHMS),
+            ..self.preferred()
         })
     }
 }
@@ -153,6 +153,17 @@ mod tests {
         let options = ConnectionSecurityOptions::legacy_compatible();
         assert_eq!(options.level, SecurityLevel::LegacyCompatible);
         assert!(matches!(options.server_check, ServerCheckMethod::NoCheck));
+    }
+
+    #[test]
+    fn profiles_only_negotiate_raw_host_keys() {
+        for options in [
+            ConnectionSecurityOptions::secure_default(),
+            ConnectionSecurityOptions::balanced(),
+            ConnectionSecurityOptions::legacy_compatible(),
+        ] {
+            assert!(options.preferred().host_key_certificates.is_empty());
+        }
     }
 
     #[test]

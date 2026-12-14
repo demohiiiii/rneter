@@ -61,6 +61,8 @@
 
 ## 安装
 
+构建当前开发分支需要 Rust 1.89 或更高版本。
+
 在你的 `Cargo.toml` 中添加：
 
 ```toml
@@ -378,9 +380,9 @@ let auth = SshAuthMethod::keyboard_interactive(vec![
 自动识别同样支持 `DetectRequest::new_with_auth(...)`。
 连接池会把认证方式纳入参数指纹，因此更换凭据一定会重建连接。
 
-由于传递依赖中的 `rsa` 实现受 `RUSTSEC-2023-0071` 影响且尚无修复版本，
-默认拒绝进程内 RSA 私钥认证。应优先使用 Ed25519/ECDSA 私钥或
-`SshAuthMethod::agent()`。确认接受该公告风险的调用方可以通过
+当前锁文件使用的 `rsa` 0.10.0 已修复 `RUSTSEC-2023-0071`。
+进程内 RSA 私钥认证仍默认关闭。建议优先使用 Ed25519/ECDSA 私钥或
+`SshAuthMethod::agent()`。为保持兼容，连接管理器仍允许通过
 `SshAuthMethod::private_key_allow_vulnerable_rsa(...)` 或
 `SshAuthMethod::private_key_file_allow_vulnerable_rsa(...)` 显式启用 RSA 私钥认证。
 
