@@ -90,10 +90,70 @@ pub struct DeviceHandlerConfig {
 }
 
 impl DeviceHandlerConfig {
+    /// Returns non-empty prompt states in declaration order, without duplicates.
+    #[must_use]
+    pub fn available_modes(&self) -> Vec<&str> {
+        available_modes(
+            self.prompt
+                .iter()
+                .map(|rule| rule.state.as_str())
+                .chain(self.prompt_with_sys.iter().map(|rule| rule.state.as_str())),
+        )
+    }
+
     /// Build a [`DeviceHandler`] from this configuration snapshot.
     pub fn build(&self) -> Result<DeviceHandler, ConnectError> {
         DeviceHandler::new(self.clone())
     }
+}
+
+/// Collects prompt states from a device configuration or a custom profile.
+#[must_use]
+pub fn available_modes<'a>(states: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut modes = Vec::new();
+    for state in states {
+        if !state.trim().is_empty() && !modes.contains(&state) {
+            modes.push(state);
+        }
+    }
+    modes
+}
+
+/// Canonicalizes comma- or pipe-separated mode names, rejecting unknown or empty lists.
+#[must_use]
+pub fn resolve_modes(available: &[&str], requested: &str) -> Option<String> {
+    let modes = requested
+        .split([',', '|'])
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            available
+                .iter()
+                .copied()
+                .find(|mode| mode.eq_ignore_ascii_case(name))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!modes.is_empty()).then(|| modes.join(","))
+}
+
+#[test]
+fn modes_preserve_prompt_order_and_require_all_candidates_to_match() {
+    let config = DeviceHandlerConfig {
+        prompt: vec![prompt_rule("User", &[]), prompt_rule(" ", &[])],
+        prompt_with_sys: vec![
+            prompt_with_sys_rule("User", "sys", ""),
+            prompt_with_sys_rule("Root", "sys", ""),
+        ],
+        ..Default::default()
+    };
+    let modes = config.available_modes();
+    assert_eq!(modes, ["User", "Root"]);
+    assert_eq!(
+        resolve_modes(&modes, " root |,USER ").as_deref(),
+        Some("Root,User")
+    );
+    assert_eq!(resolve_modes(&modes, "user,unknown"), None);
+    assert_eq!(resolve_modes(&modes, "|| ,"), None);
 }
 
 impl DeviceHandler {

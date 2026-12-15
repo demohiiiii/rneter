@@ -35,34 +35,35 @@ pub const BUILTIN_TEMPLATES: &[&str] = &[
 
 /// Resolves legacy rneter names and common Netmiko/ntc-template aliases to
 /// the canonical built-in template name exposed by this crate.
-pub(crate) fn canonical_template_name(name: &str) -> Option<&'static str> {
+#[must_use]
+pub fn canonical_template_name(name: &str) -> Option<&'static str> {
     match name.to_ascii_lowercase().as_str() {
-        "cisco" | "cisco_ios" => Some("cisco_ios"),
-        "cisco_xe" => Some("cisco_xe"),
-        "huawei" | "huawei_vrp" => Some("huawei"),
-        "h3c" | "h3c_comware" => Some("h3c_comware"),
+        "cisco" | "ios" | "cisco_ios" => Some("cisco_ios"),
+        "cisco_xe" | "iosxe" | "cisco_iosxe" => Some("cisco_xe"),
+        "huawei" | "vrp" | "huawei_vrp" => Some("huawei"),
+        "h3c" | "comware" | "h3c_comware" => Some("h3c_comware"),
         "hp_comware" => Some("hp_comware"),
         "hillstone" | "hillstone_stoneos" => Some("hillstone_stoneos"),
-        "juniper" | "juniper_junos" => Some("juniper_junos"),
+        "juniper" | "junos" | "juniper_junos" => Some("juniper_junos"),
         "leadsec" | "leadsec_power" | "leadsec_powerv" => Some("leadsec_powerv"),
         "array" => Some("array"),
         "linux" => Some("linux"),
-        "arista" | "arista_eos" => Some("arista_eos"),
-        "aruba_aoscx" => Some("aruba_aoscx"),
+        "arista" | "eos" | "arista_eos" => Some("arista_eos"),
+        "aruba" | "aoscx" | "aruba_aoscx" => Some("aruba_aoscx"),
         "cisco_asa" => Some("cisco_asa"),
-        "cisco_nxos" => Some("cisco_nxos"),
-        "dell_os10" => Some("dell_os10"),
-        "fortinet" => Some("fortinet"),
-        "paloalto" | "paloalto_panos" => Some("paloalto_panos"),
+        "cisco_nxos" | "nxos" => Some("cisco_nxos"),
+        "dell" | "os10" | "dell_os10" => Some("dell_os10"),
+        "fortinet" | "fortigate" | "fortios" => Some("fortinet"),
+        "paloalto" | "palo-alto" | "panos" | "paloalto_panos" => Some("paloalto_panos"),
         "topsec" => Some("topsec"),
         "venustech" => Some("venustech"),
         "dptech" => Some("dptech"),
-        "chaitin" => Some("chaitin"),
-        "qianxin" => Some("qianxin"),
+        "chaitin" | "safeline" => Some("chaitin"),
+        "qianxin" | "qax" | "qian-xin" => Some("qianxin"),
         "maipu" => Some("maipu"),
         "ruijie" | "ruijie_os" => Some("ruijie_os"),
-        "zte_zxros" => Some("zte_zxros"),
-        "checkpoint" | "checkpoint_gaia" => Some("checkpoint_gaia"),
+        "zte" | "zxros" | "zte_zxros" => Some("zte_zxros"),
+        "checkpoint" | "check-point" | "check_point" | "checkpoint_gaia" => Some("checkpoint_gaia"),
         _ => None,
     }
 }
@@ -720,6 +721,42 @@ pub fn template_metadata(name: &str) -> Result<TemplateMetadata, ConnectError> {
 mod tests {
     use super::*;
     use crate::templates::detect_profile_by_name;
+
+    #[test]
+    fn aliases_resolve_to_the_same_metadata_and_handler() {
+        for (alias, expected) in [
+            ("IOS", "cisco_ios"),
+            ("iosxe", "cisco_xe"),
+            ("cisco_iosxe", "cisco_xe"),
+            ("VRP", "huawei"),
+            ("comware", "h3c_comware"),
+            ("junos", "juniper_junos"),
+            ("eos", "arista_eos"),
+            ("fortios", "fortinet"),
+            ("fortigate", "fortinet"),
+            ("panos", "paloalto_panos"),
+            ("palo-alto", "paloalto_panos"),
+            ("qax", "qianxin"),
+            ("qian-xin", "qianxin"),
+            ("safeline", "chaitin"),
+            ("check-point", "checkpoint_gaia"),
+            ("check_point", "checkpoint_gaia"),
+            ("zte", "zte_zxros"),
+            ("zxros", "zte_zxros"),
+            ("dell", "dell_os10"),
+            ("os10", "dell_os10"),
+            ("aoscx", "aruba_aoscx"),
+            ("aruba", "aruba_aoscx"),
+            ("nxos", "cisco_nxos"),
+        ] {
+            assert_eq!(template_metadata(alias).expect("metadata").name, expected);
+            assert_eq!(
+                crate::templates::by_name_config(alias).expect("alias"),
+                crate::templates::by_name_config(expected).expect("canonical")
+            );
+        }
+        assert_eq!(canonical_template_name("custom-profile"), None);
+    }
 
     #[test]
     fn available_templates_contains_expected_names() {

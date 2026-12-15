@@ -38,12 +38,13 @@ use crate::error::ConnectError;
 
 use super::device::{DeviceHandler, IGNORE_START_LINE};
 
+pub use device_session::DeviceSession;
 pub use fleet::{DEFAULT_FLEET_CONCURRENCY_LIMIT, FleetExecutionResult, FleetOptions, FleetTarget};
 pub(crate) use hooks::HookTrigger;
 pub use hooks::{HookAction, HookFailurePolicy, SessionHooks};
 pub use recording::{
-    NormalizeOptions, ReplayContext, SessionEvent, SessionEventRedactor, SessionRecordEntry,
-    SessionRecordLevel, SessionRecorder, SessionReplayer,
+    AuthenticationRedactor, NormalizeOptions, ReplayContext, SessionEvent, SessionEventRedactor,
+    SessionRecordEntry, SessionRecordLevel, SessionRecorder, SessionReplayer,
 };
 pub use security::{ConnectionSecurityOptions, SecurityLevel};
 pub use transaction::{
@@ -540,7 +541,11 @@ impl RetryPolicy {
         self
     }
 
-    fn validate(&self) -> Result<(), ConnectError> {
+    /// Checks the backoff bounds before any connection attempt.
+    ///
+    /// # Errors
+    /// Returns an error if retries are enabled and the initial backoff exceeds the maximum.
+    pub fn validate(&self) -> Result<(), ConnectError> {
         if self.max_retries > 0 && self.initial_backoff > self.max_backoff {
             return Err(ConnectError::InvalidRetryPolicy(
                 "initial_backoff must not exceed max_backoff".to_string(),
@@ -733,6 +738,8 @@ pub struct SharedSshClient {
 
     /// Optional session recorder bound to this connection.
     recorder: Option<SessionRecorder>,
+
+    awaiting_prompt: bool,
 
     /// Set once `close()` has run, so the connection is never reused or
     /// closed twice.
@@ -1276,7 +1283,11 @@ impl std::fmt::Display for SessionOperationExecutionError {
     }
 }
 
-impl std::error::Error for SessionOperationExecutionError {}
+impl std::error::Error for SessionOperationExecutionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error.as_ref())
+    }
+}
 
 /// Compatibility result for command-flow-specific APIs.
 #[derive(Debug, Clone)]
@@ -1355,6 +1366,7 @@ pub struct SshConnectionManager {
 }
 
 mod client;
+mod device_session;
 mod fleet;
 mod hooks;
 pub mod interactive;

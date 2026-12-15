@@ -34,6 +34,17 @@ struct OperationAttemptError {
     client: Option<Arc<RwLock<SharedSshClient>>>,
 }
 
+struct RecordingScope<'client> {
+    client: &'client mut SharedSshClient,
+    previous: Option<SessionRecorder>,
+}
+
+impl Drop for RecordingScope<'_> {
+    fn drop(&mut self) {
+        self.client.recorder = self.previous.take();
+    }
+}
+
 struct MaintenanceTaskGuard {
     inner: std::sync::Weak<ConnectionPoolInner>,
 }
@@ -111,7 +122,7 @@ fn connection_cache_key(
     recorder: Option<&SessionRecorder>,
 ) -> ConnectionCacheKey {
     match recorder {
-        Some(recorder) if recorder.is_connection_owned() => ConnectionCacheKey::Recorded {
+        Some(recorder) if recorder.shares_pool_by_level() => ConnectionCacheKey::Recorded {
             device_addr: device_addr.to_string(),
             level: recorder.level(),
         },
@@ -318,7 +329,7 @@ impl SshConnectionManager {
             .await
     }
 
-    async fn execute_command_with_optional_recorder(
+    pub(super) async fn execute_command_with_optional_recorder(
         &self,
         request: ConnectionRequest,
         command: Command,
@@ -424,7 +435,7 @@ impl SshConnectionManager {
             .await
     }
 
-    async fn execute_operation_with_optional_recorder(
+    pub(super) async fn execute_operation_with_optional_recorder(
         &self,
         request: ConnectionRequest,
         operation: SessionOperation,
@@ -539,6 +550,10 @@ impl SshConnectionManager {
         recorder: Option<SessionRecorder>,
     ) -> Result<SessionOperationOutput, OperationAttemptError> {
         let sys = context.sys.clone();
+        let session_recorder = recorder
+            .as_ref()
+            .filter(|value| value.is_session_scoped())
+            .cloned();
         let (_sender, client) = self
             .get_client_with_request_and_recording(request, context, recorder)
             .await
@@ -555,9 +570,21 @@ impl SshConnectionManager {
 
         let result = {
             let mut client_guard = client.write().await;
-            client_guard
-                .execute_operation_detailed(&operation, sys.as_ref())
-                .await
+            if let Some(recorder) = session_recorder {
+                let previous = client_guard.recorder.replace(recorder);
+                let scope = RecordingScope {
+                    client: &mut client_guard,
+                    previous,
+                };
+                scope
+                    .client
+                    .execute_operation_detailed(&operation, sys.as_ref())
+                    .await
+            } else {
+                client_guard
+                    .execute_operation_detailed(&operation, sys.as_ref())
+                    .await
+            }
         };
         result.map_err(|error| {
             let (error, partial_output) = error.into_parts();
@@ -727,7 +754,10 @@ impl SshConnectionManager {
 
     /// Gets a cached SSH client with recording using a structured request/context pair.
     ///
-    /// Use this when you want full recording output.
+    /// Uses full recording and retains the latest 4096 connection events.
+    ///
+    /// # Errors
+    /// Returns an error if the connection or its recorder cannot be obtained.
     pub async fn get_with_recording_and_context(
         &self,
         request: ConnectionRequest,
@@ -738,6 +768,11 @@ impl SshConnectionManager {
     }
 
     /// Gets a cached SSH client with recording using a structured request/context pair.
+    /// The recorder retains the latest 4096 connection events. Use
+    /// [`SessionRecorder::export_jsonl_with_range`] to detect gaps between exports.
+    ///
+    /// # Errors
+    /// Returns an error if the connection or its recorder cannot be obtained.
     pub async fn get_with_recording_level_and_context(
         &self,
         request: ConnectionRequest,
@@ -748,13 +783,9 @@ impl SshConnectionManager {
             device_addr: request.device_addr(),
             level,
         };
+        let recorder = SessionRecorder::new_connection_owned(level, &request);
         let (sender, client) = self
-            .get_client_with_cache_key(
-                request,
-                &context,
-                Some(SessionRecorder::new_connection_owned(level)),
-                cache_key,
-            )
+            .get_client_with_cache_key(request, &context, Some(recorder), cache_key)
             .await?;
         let sender = match context.connection_mode {
             ConnectionMode::Pooled => sender,
@@ -820,7 +851,13 @@ impl SshConnectionManager {
         let auth_digest = request.auth.fingerprint().await?;
 
         if context.connection_mode == ConnectionMode::OneShot {
-            return Self::create_connection(request, context.clone(), auth_digest, recorder).await;
+            return Box::pin(Self::create_connection(
+                request,
+                context.clone(),
+                auth_digest,
+                recorder,
+            ))
+            .await;
         }
 
         self.spawn_maintenance_if_needed();
@@ -833,12 +870,12 @@ impl SshConnectionManager {
                 .cache
                 .entry(cache_key.clone())
                 .or_try_insert_with(async {
-                    let (sender, client) = Self::create_connection(
+                    let (sender, client) = Box::pin(Self::create_connection(
                         request.clone(),
                         context.clone(),
                         auth_digest,
                         recorder.clone(),
-                    )
+                    ))
                     .await?;
                     Ok((sender, client, context.keep_alive))
                 })
@@ -895,6 +932,13 @@ impl SshConnectionManager {
     ) -> Result<(mpsc::Sender<CmdJob>, Arc<RwLock<SharedSshClient>>), ConnectError> {
         let device_addr = request.device_addr();
         debug!("Creating new connection for {}...", device_addr);
+        let recorder = recorder.map(|value| {
+            if value.is_session_scoped() {
+                SessionRecorder::new_connection_owned(value.level(), &request)
+            } else {
+                value
+            }
+        });
 
         // `new` automatically detects prompt and ensures shell is ready.
         let keep_alive_interval = context.effective_keep_alive_interval()?;
@@ -982,16 +1026,13 @@ impl SshConnectionManager {
                         "Command channel closed for {}, closing connection and stopping worker.",
                         worker_device_addr
                     );
-                    let mut client_guard = client_clone.write().await;
-                    if client_guard.is_connected()
-                        && let Err(error) = client_guard.close().await
-                    {
-                        debug!("Error closing connection {}: {}", worker_device_addr, error);
-                    }
                     break;
                 }
             }
             rx.close();
+            if let Err(error) = client_clone.write().await.close().await {
+                debug!("Error closing connection {}: {}", worker_device_addr, error);
+            }
             while let Some(job) = rx.recv().await {
                 let _ = job.responder.send(Err(ConnectError::ConnectClosedError));
             }

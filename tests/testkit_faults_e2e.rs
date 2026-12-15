@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use rneter::device::{DeviceHandlerConfig, prompt_rule};
 use rneter::error::ConnectError;
-use rneter::session::{Command, SshAuthMethod, SshConnectionManager};
+use rneter::session::{
+    Command, CommandFlow, RollbackPolicy, SshAuthMethod, SshConnectionManager, TxBlock, TxStep,
+    TxWorkflow,
+};
 use rneter::testkit::{DevicePersona, FakeSshDevice, FaultInjection};
 
 fn persona(faults: FaultInjection) -> DevicePersona {
@@ -203,13 +206,15 @@ async fn command_disconnect_budget_is_shared_and_only_matches_exact_command() {
 
 #[tokio::test]
 async fn command_delay_can_trigger_execution_timeout() {
-    let device = FakeSshDevice::spawn(persona(
-        FaultInjection::new().with_command_delay(Duration::from_millis(1_200)),
-    ))
+    let device = FakeSshDevice::spawn(
+        persona(FaultInjection::new().with_command_delay(Duration::from_millis(1_200)))
+            .with_canned_reply("show next", "fresh output"),
+    )
     .await
     .expect("spawn delayed-command device");
 
-    let error = SshConnectionManager::new()
+    let manager = SshConnectionManager::new();
+    let error = manager
         .execute_command_with_context(
             device.connection_request().expect("request"),
             command("show slow", 1),
@@ -219,4 +224,80 @@ async fn command_delay_can_trigger_execution_timeout() {
         .expect_err("response delay should exceed command timeout");
     assert!(matches!(error, ConnectError::ExecTimeout(_)));
     assert_eq!(device.received_commands(), ["show slow"]);
+    let next = manager
+        .execute_command_with_context(
+            device.connection_request().unwrap(),
+            command("show next", 5),
+            device.execution_context(),
+        )
+        .await
+        .unwrap();
+    assert!(next.content.contains("fresh output"));
+    assert_eq!(device.received_commands(), ["show slow", "show next"]);
+}
+
+#[tokio::test]
+async fn cancellation_discards_inflight_shell_for_commands_flows_and_transactions() {
+    for operation in ["command", "flow", "transaction"] {
+        let device = FakeSshDevice::spawn(
+            persona(FaultInjection::new().with_command_delay(Duration::from_millis(350)))
+                .with_canned_reply("show next", "fresh output"),
+        )
+        .await
+        .unwrap();
+        let manager = SshConnectionManager::new();
+        let request = device.connection_request().unwrap();
+        let context = device.execution_context().with_keep_alive(true);
+        let sender = manager
+            .get_with_context(request.clone(), context.clone())
+            .await
+            .unwrap();
+        let session = manager
+            .open_session(request.clone(), context.clone(), None)
+            .await
+            .unwrap();
+        let slow = command("show slow", 5);
+        let execute = async {
+            match operation {
+                "command" => {
+                    session.execute_command(slow).await.unwrap();
+                }
+                "flow" => {
+                    session
+                        .execute_flow(CommandFlow::new(vec![slow]))
+                        .await
+                        .unwrap();
+                }
+                _ => {
+                    let block =
+                        TxBlock::from_steps("test", [TxStep::new(slow)], RollbackPolicy::None)
+                            .unwrap();
+                    let workflow = TxWorkflow {
+                        name: "test".into(),
+                        blocks: vec![block],
+                        fail_fast: true,
+                    };
+                    manager
+                        .execute_tx_workflow_with_context(request, workflow, context)
+                        .await
+                        .unwrap();
+                }
+            }
+        };
+        tokio::select! {
+            () = execute => panic!("{operation} finished before cancellation"),
+            () = async {
+                while device.received_commands().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        let output = session
+            .execute_command(command("show next", 5))
+            .await
+            .unwrap();
+        assert!(output.content.contains("fresh output"), "{operation}");
+        assert!(sender.is_closed());
+        assert_eq!(device.received_commands(), ["show slow", "show next"]);
+    }
 }

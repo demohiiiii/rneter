@@ -2,6 +2,9 @@ use crate::error::ConnectError;
 use crate::session::{Command, RollbackPolicy, TxBlock, TxStep};
 
 /// Build a transaction-like block with an explicit rollback policy.
+///
+/// # Errors
+/// Returns an error if the command list is empty or the resulting block is invalid.
 pub fn build_tx_block(
     block_name: &str,
     mode: &str,
@@ -15,26 +18,15 @@ pub fn build_tx_block(
         ));
     }
 
-    let steps = commands
-        .iter()
-        .map(|cmd| {
-            TxStep::new(Command {
-                mode: mode.to_string(),
-                command: cmd.clone(),
-                timeout: timeout_secs,
-                ..Command::default()
-            })
+    let steps = commands.iter().map(|cmd| {
+        TxStep::new(Command {
+            mode: mode.to_string(),
+            command: cmd.clone(),
+            timeout: timeout_secs,
+            ..Command::default()
         })
-        .collect();
-
-    let block = TxBlock {
-        name: block_name.to_string(),
-        rollback_policy,
-        steps,
-        fail_fast: true,
-    };
-    block.validate()?;
-    Ok(block)
+    });
+    TxBlock::from_steps(block_name, steps, rollback_policy)
 }
 
 #[cfg(test)]

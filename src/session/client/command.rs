@@ -7,6 +7,20 @@ use crate::device::{
     sanitize_terminal_text, terminal_fragment_has_pua,
 };
 use regex::RegexSet;
+
+struct PendingResponse<'client> {
+    awaiting_prompt: &'client mut bool,
+    shutdown: &'client tokio::sync::Notify,
+}
+
+impl Drop for PendingResponse<'_> {
+    fn drop(&mut self) {
+        if *self.awaiting_prompt {
+            self.shutdown.notify_one();
+        }
+    }
+}
+
 fn sanitize_runtime_prompt(line: &str) -> String {
     sanitize_terminal_text(line)
 }
@@ -800,6 +814,11 @@ impl SharedSshClient {
         let sent_command = prepared.command;
         let exit_marker = prepared.exit_marker;
         let full_command = format!("{}\n", sent_command);
+        self.awaiting_prompt = true;
+        let pending = PendingResponse {
+            awaiting_prompt: &mut self.awaiting_prompt,
+            shutdown: &self.shutdown,
+        };
         self.sender.send(full_command).await?;
 
         let mut clean_output = String::new();
@@ -1022,7 +1041,10 @@ impl SharedSshClient {
                 }
                 return Err(err);
             }
-            Ok(Ok(success)) => success,
+            Ok(Ok(success)) => {
+                *pending.awaiting_prompt = false;
+                success
+            }
         };
 
         let prompt_after = self.handler.current_prompt().map(|v| v.to_string());

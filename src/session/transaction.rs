@@ -442,6 +442,44 @@ pub fn failed_block_rollback_summary(
 }
 
 impl TxBlock {
+    /// Builds and validates a fail-fast block with an explicit rollback policy.
+    ///
+    /// # Errors
+    /// Returns an error if the block is empty or an operation or rollback trigger is invalid.
+    pub fn from_steps(
+        name: impl Into<String>,
+        steps: impl IntoIterator<Item = TxStep>,
+        rollback_policy: RollbackPolicy,
+    ) -> Result<Self, ConnectError> {
+        let block = Self {
+            name: name.into(),
+            steps: steps.into_iter().collect(),
+            rollback_policy,
+            fail_fast: true,
+        };
+        block.validate()?;
+        Ok(block)
+    }
+
+    /// Plans compensation for a fully committed block, in reverse execution order.
+    /// For partial execution, use [`Self::plan_rollback`] with the actual step indices.
+    ///
+    /// # Errors
+    /// Returns an error if block validation or rollback planning fails.
+    pub fn compensation_operations(&self) -> Result<Vec<SessionOperation>, ConnectError> {
+        self.validate()?;
+        self.compensation_for_validated_steps()
+    }
+
+    fn compensation_for_validated_steps(&self) -> Result<Vec<SessionOperation>, ConnectError> {
+        let completed = (0..self.steps.len()).collect::<Vec<_>>();
+        Ok(self
+            .plan_rollback(&completed, None)?
+            .into_iter()
+            .map(|step| step.operation)
+            .collect())
+    }
+
     /// Validate cross-field invariants before execution.
     pub fn validate(&self) -> Result<(), ConnectError> {
         if self.steps.is_empty() {
@@ -613,7 +651,24 @@ impl TxResult {
 }
 
 impl TxWorkflow {
+    /// Plans compensation for a fully committed workflow, last block first.
+    /// Blocks without a configured rollback contribute no operations.
+    ///
+    /// # Errors
+    /// Returns an error if the workflow is empty or any block fails validation or planning.
+    pub fn compensation_operations(&self) -> Result<Vec<SessionOperation>, ConnectError> {
+        self.validate()?;
+        let mut operations = Vec::new();
+        for block in self.blocks.iter().rev() {
+            operations.extend(block.compensation_for_validated_steps()?);
+        }
+        Ok(operations)
+    }
+
     /// Validate workflow and nested blocks.
+    ///
+    /// # Errors
+    /// Returns an error if the workflow is empty or contains an invalid block.
     pub fn validate(&self) -> Result<(), ConnectError> {
         if self.blocks.is_empty() {
             return Err(ConnectError::InvalidTransaction(
@@ -653,6 +708,50 @@ mod tests {
             ],
             fail_fast: true,
         }
+    }
+
+    #[test]
+    fn empty_workflow_cannot_plan_compensation() {
+        let workflow = TxWorkflow {
+            name: "empty".into(),
+            blocks: vec![],
+            fail_fast: true,
+        };
+        assert!(matches!(
+            workflow.compensation_operations(),
+            Err(ConnectError::InvalidTransaction(_))
+        ));
+    }
+
+    #[test]
+    fn compensation_reverses_committed_blocks_and_steps_and_skips_unconfigured_steps() {
+        let last = TxBlock::from_steps(
+            "last",
+            [TxStep::new(command("Config", "apply"))],
+            RollbackPolicy::WholeResource {
+                rollback: Box::new(command("Config", "undo").into()),
+                trigger_step_index: 0,
+            },
+        )
+        .expect("valid block");
+        let skip = TxBlock::from_steps(
+            "skip",
+            [TxStep::new(command("Config", "keep"))],
+            RollbackPolicy::None,
+        )
+        .expect("valid block");
+        let workflow = TxWorkflow {
+            name: "test".into(),
+            blocks: vec![per_step_block(), skip, last],
+            fail_fast: true,
+        };
+        let operations = workflow.compensation_operations().expect("plan");
+        assert_eq!(
+            operations,
+            ["undo", "unset addr 2", "unset addr 1"]
+                .map(|text| SessionOperation::from(command("Config", text)))
+        );
+        assert!(TxBlock::from_steps("empty", [], RollbackPolicy::None).is_err());
     }
 
     #[test]

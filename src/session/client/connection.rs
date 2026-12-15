@@ -230,13 +230,14 @@ impl SharedSshClient {
         debug!("Safely closing SSH connection...");
 
         let before_disconnect_hooks = self.hooks.before_disconnect.clone();
-        if let Err(error) = self
-            .run_hook_actions(
-                HookTrigger::BeforeDisconnect,
-                &before_disconnect_hooks,
-                None,
-            )
-            .await
+        if !self.awaiting_prompt
+            && let Err(error) = self
+                .run_hook_actions(
+                    HookTrigger::BeforeDisconnect,
+                    &before_disconnect_hooks,
+                    None,
+                )
+                .await
         {
             debug!("before_disconnect hook failure: {error}");
         }
@@ -506,6 +507,7 @@ impl SharedSshClient {
             keep_alive_interval,
             shutdown: Arc::new(tokio::sync::Notify::new()),
             recorder,
+            awaiting_prompt: false,
             closed: false,
         };
 
@@ -532,7 +534,10 @@ impl SharedSshClient {
     /// it drops its receiver, closing the shell input channel even though
     /// the TCP connection may still be alive.
     pub fn is_connected(&self) -> bool {
-        !self.closed && !self.client.is_closed() && !self.sender.is_closed()
+        !self.closed
+            && !self.awaiting_prompt
+            && !self.client.is_closed()
+            && !self.sender.is_closed()
     }
 
     pub(crate) fn recorder(&self) -> Option<SessionRecorder> {

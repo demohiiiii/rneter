@@ -411,6 +411,14 @@ let request = ConnectionRequest::new(
 
 ## 重连与重试
 
+调用 `manager.open_session(request, context, level).await?` 可以建立 `DeviceSession`。
+传入 `None` 关闭录制。`execute_command` 和 `execute_flow` 复用连接参数与执行上下文。
+建立会话和执行操作分别计算重试次数。`OneShot` 模式会先检查连接，后续每次操作都重新连接。
+
+可通过 `templates::canonical_template_name` 查询内置设备别名，再用
+`DeviceHandlerConfig::available_modes()` 和 `device::resolve_modes` 校验 `Root|User`
+这样的模式列表。匹配时忽略大小写。
+
 普通命令和 `SessionOperation` 执行入口可以通过 `ExecutionContext` 显式开启
 有界重试，默认不进行任何重试：
 
@@ -728,6 +736,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 会话录制与回放
 
+连接管理器自建的录制器会在存储和广播之前遮盖认证信息。自定义录制器可以调用
+`SessionRecorder::for_authentication` 启用相同的处理。脱敏只匹配单个事件字段中完整出现的值，
+原始数据分块可能截断敏感内容。请妥善保管完整录制，并用 `with_redactor` 处理额外的业务敏感信息。
+
+`session.recording_jsonl(|_| true)?` 导出会话打开完成后记录的事件。每个 `DeviceSession`
+独立保存记录，重连后继续录制，释放会话时释放历史记录。底层连接池自建的录制器保留最近
+4096 条事件。使用 `execute_flow_detailed` 可以在命令流失败时查看已完成的步骤。
+
+增量导出时，可用 `recorder.earliest_position()?` 查询当前保留的最早位置。录制仍在进行时，
+用 `let (range, jsonl) = recorder.export_jsonl_with_range(cursor, |_| true)?;`
+从同一份快照获取保留范围和导出内容。若 `cursor < range.start`，说明有事件已被淘汰。
+即使过滤后没有事件，下次也应从 `range.end` 继续。调用 `clear()` 后将游标归零。
+
 ```rust
 use rneter::session::{
     CmdJob, Command, ConnectionRequest, ExecutionContext, MANAGER, SessionRecordLevel,
@@ -847,6 +868,10 @@ cargo run --example normalize_fixture -- raw_session.jsonl tests/fixtures/sessio
 ```
 
 ## 事务工作流
+
+`TxBlock::from_steps` 按指定的回滚策略构建并校验遇错即停的事务块。工作流全部提交成功后，
+`TxWorkflow::compensation_operations` 按事务块和步骤的逆序返回补偿操作。
+部分执行时，请将实际完成和失败的步骤索引传给 `TxBlock::plan_rollback`。
 
 事务能力由四层模型组成：
 

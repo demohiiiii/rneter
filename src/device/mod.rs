@@ -19,8 +19,8 @@ mod transitions;
 
 pub use config::{
     DeviceCommandExecutionConfig, DeviceHandlerConfig, DeviceInputRule, DevicePromptRule,
-    DevicePromptWithSysRule, DeviceShellFlavor, DeviceTransitionRule, input_rule, prompt_rule,
-    prompt_with_sys_rule, transition_rule,
+    DevicePromptWithSysRule, DeviceShellFlavor, DeviceTransitionRule, available_modes, input_rule,
+    prompt_rule, prompt_with_sys_rule, resolve_modes, transition_rule,
 };
 pub use diagnostics::StateMachineDiagnostics;
 #[cfg(feature = "testkit")]

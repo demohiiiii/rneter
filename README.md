@@ -672,6 +672,16 @@ template autodetection must read legacy-encoded output.
 
 ## Reconnect and Retry
 
+`manager.open_session(request, context, level).await?` establishes a `DeviceSession`.
+Use `None` for `level` to skip recording. `execute_command` and `execute_flow` reuse
+the request and context. Opening the session and executing an operation each have
+their own retry budget. In `OneShot` mode the initial connection is a check and
+each subsequent operation opens a fresh connection.
+
+`templates::canonical_template_name` resolves built-in aliases. Call
+`DeviceHandlerConfig::available_modes()` and `device::resolve_modes` to validate
+case-insensitive mode lists such as `Root|User` before execution.
+
 Ordinary command and `SessionOperation` entrypoints can opt into bounded
 retries through `ExecutionContext`. Retries are disabled by default:
 
@@ -762,6 +772,23 @@ internal task failure. Connection and execution failures remain attached to
 their individual `FleetExecutionResult` values, including partial flow output.
 
 ## Session Recording and Replay
+
+Manager-owned recordings mask authentication values before storage and broadcast.
+Use `SessionRecorder::for_authentication` for the same behavior with a custom recorder.
+Redaction matches complete strings within an event. Raw chunks can split a secret
+across events. Treat full recordings as sensitive and use `with_redactor` for
+additional application data.
+
+`session.recording_jsonl(|_| true)?` exports events after opening the session.
+Each `DeviceSession` keeps its own transcript across reconnects. Drop the session
+to release its history. Low-level manager-owned connection recorders retain the
+latest 4096 events. Use `execute_flow_detailed` to inspect completed steps on failure.
+
+For incremental exports, `recorder.earliest_position()?` reports the first retained
+offset. During recording, use `let (range, jsonl) = recorder.export_jsonl_with_range(cursor, |_| true)?;`
+to read the retained range and data from the same snapshot. If `cursor < range.start`,
+some events were evicted. Resume at `range.end` even if the filter returned no events.
+Reset the cursor to zero after `clear()`.
 
 ```rust
 use rneter::session::{
@@ -885,6 +912,11 @@ cargo run --example normalize_fixture -- raw_session.jsonl tests/fixtures/sessio
 ```
 
 ## Transaction Workflows
+
+`TxBlock::from_steps` validates a fail-fast block with an explicit rollback policy.
+After a full commit, `TxWorkflow::compensation_operations` returns the rollback
+operations in reverse block and step order. For partial execution, use
+`TxBlock::plan_rollback` with the actual completed and failed step indices.
 
 Transactions organize state-changing automation into four layers:
 

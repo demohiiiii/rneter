@@ -1,8 +1,10 @@
 use super::*;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock as StdRwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
+use zeroize::Zeroizing;
 
 const RECORDER_BROADCAST_CAPACITY: usize = 256;
 static NEXT_RECORDER_ID: AtomicU64 = AtomicU64::new(1);
@@ -192,15 +194,127 @@ pub enum SessionEvent {
 /// Transformation applied to every event before it is recorded.
 pub type SessionEventRedactor = dyn Fn(SessionEvent) -> SessionEvent + Send + Sync;
 
+/// Masks literal authentication values within individual strings or recorded events.
+/// File-backed keys are never read. Secrets split across raw chunks require separate handling.
+pub struct AuthenticationRedactor {
+    secrets: Zeroizing<Vec<String>>,
+}
+
+impl AuthenticationRedactor {
+    /// Collects non-empty authentication responses and the optional privilege password.
+    #[must_use]
+    pub fn new(auth: &SshAuthMethod, enable_password: Option<&str>) -> Self {
+        let mut secrets = Zeroizing::new(Vec::new());
+        let mut add = |secret: &str| {
+            if !secret.is_empty() && !secrets.iter().any(|value| value == secret) {
+                secrets.push(secret.to_owned());
+            }
+        };
+        match auth {
+            SshAuthMethod::Password(password) => add(password),
+            SshAuthMethod::PrivateKey {
+                key_data,
+                passphrase,
+            }
+            | SshAuthMethod::PrivateKeyAllowVulnerableRsa {
+                key_data,
+                passphrase,
+            } => {
+                add(key_data);
+                if let Some(value) = passphrase {
+                    add(value);
+                }
+            }
+            SshAuthMethod::PrivateKeyFile { passphrase, .. }
+            | SshAuthMethod::PrivateKeyFileAllowVulnerableRsa { passphrase, .. } => {
+                if let Some(value) = passphrase {
+                    add(value);
+                }
+            }
+            SshAuthMethod::KeyboardInteractive(responses) => {
+                for (_, response) in responses {
+                    add(response);
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            SshAuthMethod::Agent => {}
+        }
+        if let Some(value) = enable_password {
+            add(value);
+        }
+        secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        Self { secrets }
+    }
+
+    /// Replaces complete occurrences, matching longer values first.
+    pub fn redact(&self, text: &mut String) {
+        for secret in self.secrets.iter() {
+            if text.contains(secret) {
+                *text = text.replace(secret, "***");
+            }
+        }
+    }
+
+    fn redact_value(&self, value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::String(text) => self.redact(text),
+            serde_json::Value::Array(values) => {
+                for item in values {
+                    self.redact_value(item);
+                }
+            }
+            serde_json::Value::Object(fields) => {
+                for item in fields.values_mut() {
+                    self.redact_value(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn redact_event(&self, event: SessionEvent) -> Result<SessionEvent, ConnectError> {
+        if self.secrets.is_empty() {
+            return Ok(event);
+        }
+        let failure =
+            |_| ConnectError::InternalServerError("failed to redact session event".into());
+        let mut value = serde_json::to_value(event).map_err(failure)?;
+        if let serde_json::Value::Object(fields) = &mut value {
+            for (field, item) in fields {
+                if field != "kind" {
+                    self.redact_value(item);
+                }
+            }
+        }
+        serde_json::from_value(value).map_err(failure)
+    }
+}
+
 /// In-memory session recorder.
 #[derive(Clone)]
 pub struct SessionRecorder {
     id: u64,
     level: SessionRecordLevel,
-    connection_owned: bool,
-    entries: Arc<Mutex<Vec<SessionRecordEntry>>>,
+    scope: RecorderScope,
+    entries: Arc<Mutex<RecordingHistory>>,
     subscribers: broadcast::Sender<SessionRecordEntry>,
     redactor: Arc<StdRwLock<Option<Arc<SessionEventRedactor>>>>,
+    authentication: Option<Arc<AuthenticationRedactor>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecorderScope {
+    Caller,
+    Connection,
+    Session,
+}
+
+const CONNECTION_HISTORY_LIMIT: usize = 4096;
+
+#[derive(Default)]
+struct RecordingHistory {
+    offset: usize,
+    events: std::collections::VecDeque<SessionRecordEntry>,
 }
 
 impl std::fmt::Debug for SessionRecorder {
@@ -213,7 +327,7 @@ impl std::fmt::Debug for SessionRecorder {
         f.debug_struct("SessionRecorder")
             .field("level", &self.level)
             .field("id", &self.id)
-            .field("connection_owned", &self.connection_owned)
+            .field("scope", &self.scope)
             .field("has_redactor", &has_redactor)
             .finish_non_exhaustive()
     }
@@ -221,34 +335,67 @@ impl std::fmt::Debug for SessionRecorder {
 
 impl SessionRecorder {
     /// Create a recorder with the given level.
+    #[must_use]
     pub fn new(level: SessionRecordLevel) -> Self {
         let (subscribers, _) = broadcast::channel(RECORDER_BROADCAST_CAPACITY);
         Self {
             id: NEXT_RECORDER_ID.fetch_add(1, Ordering::Relaxed),
             level,
-            connection_owned: false,
-            entries: Arc::new(Mutex::new(Vec::new())),
+            scope: RecorderScope::Caller,
+            entries: Arc::default(),
             subscribers,
             redactor: Arc::new(StdRwLock::new(None)),
+            authentication: None,
         }
     }
 
     /// Return the identifier generated by rneter for this recorder.
     ///
     /// Recorder identifiers are read-only and cannot be supplied by callers.
+    #[must_use]
     pub fn id(&self) -> u64 {
         self.id
     }
 
-    pub(crate) fn new_connection_owned(level: SessionRecordLevel) -> Self {
+    /// Creates a recorder that masks authentication data before storage and broadcast.
+    /// A custom [`Self::with_redactor`] can additionally mask application-specific data.
+    #[must_use]
+    pub fn for_authentication(
+        level: SessionRecordLevel,
+        auth: &SshAuthMethod,
+        enable_password: Option<&str>,
+    ) -> Self {
         Self {
-            connection_owned: true,
+            authentication: Some(Arc::new(AuthenticationRedactor::new(auth, enable_password))),
             ..Self::new(level)
         }
     }
 
-    pub(crate) fn is_connection_owned(&self) -> bool {
-        self.connection_owned
+    pub(crate) fn new_connection_owned(
+        level: SessionRecordLevel,
+        request: &ConnectionRequest,
+    ) -> Self {
+        Self {
+            scope: RecorderScope::Connection,
+            ..Self::for_authentication(level, &request.auth, request.enable_password.as_deref())
+        }
+    }
+
+    pub(super) fn for_session(&self) -> Self {
+        Self {
+            scope: RecorderScope::Session,
+            authentication: self.authentication.clone(),
+            redactor: self.redactor.clone(),
+            ..Self::new(self.level)
+        }
+    }
+
+    pub(super) fn shares_pool_by_level(&self) -> bool {
+        self.scope != RecorderScope::Caller
+    }
+
+    pub(super) fn is_session_scoped(&self) -> bool {
+        self.scope == RecorderScope::Session
     }
 
     /// Attach a redactor applied to every event before it is stored or
@@ -259,6 +406,7 @@ impl SessionRecorder {
     /// communities, keys). A redactor lets callers scrub or mask such values
     /// before they ever reach the in-memory log or exported JSONL.
     /// Clones represent the same recorder and share this policy.
+    #[must_use]
     pub fn with_redactor(
         self,
         redactor: impl Fn(SessionEvent) -> SessionEvent + Send + Sync + 'static,
@@ -273,6 +421,7 @@ impl SessionRecorder {
     }
 
     /// Current recording level.
+    #[must_use]
     pub fn level(&self) -> SessionRecordLevel {
         self.level
     }
@@ -281,15 +430,29 @@ impl SessionRecorder {
     ///
     /// The returned receiver only yields events recorded after the subscription
     /// is created. Historical entries remain available via [`Self::entries`].
+    #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<SessionRecordEntry> {
         self.subscribers.subscribe()
     }
 
+    fn history(&self) -> Result<std::sync::MutexGuard<'_, RecordingHistory>, ConnectError> {
+        self.entries.lock().map_err(|error| {
+            ConnectError::InternalServerError(format!("record lock error: {error}"))
+        })
+    }
+
     /// Record a key-level event.
+    ///
+    /// # Errors
+    /// Returns an error if authentication redaction fails or a recorder lock is poisoned.
     pub fn record_event(&self, event: SessionEvent) -> Result<(), ConnectError> {
         if self.level == SessionRecordLevel::Off {
             return Ok(());
         }
+        let event = match &self.authentication {
+            Some(redactor) => redactor.redact_event(event)?,
+            None => event,
+        };
         let redactor = self
             .redactor
             .read()
@@ -303,11 +466,13 @@ impl SessionRecorder {
             ts_ms: now_ms(),
             event,
         };
-        let mut guard = self
-            .entries
-            .lock()
-            .map_err(|e| ConnectError::InternalServerError(format!("record lock error: {e}")))?;
-        guard.push(entry.clone());
+        let mut guard = self.history()?;
+        if self.scope == RecorderScope::Connection && guard.events.len() == CONNECTION_HISTORY_LIMIT
+        {
+            guard.events.pop_front();
+            guard.offset += 1;
+        }
+        guard.events.push_back(entry.clone());
         drop(guard);
 
         // Best-effort fan-out: if nobody is listening, keep snapshot recording only.
@@ -316,6 +481,9 @@ impl SessionRecorder {
     }
 
     /// Record raw shell data chunk when enabled.
+    ///
+    /// # Errors
+    /// Propagates any error from [`Self::record_event`].
     pub fn record_raw_chunk(&self, data: String) -> Result<(), ConnectError> {
         if self.level != SessionRecordLevel::Full {
             return Ok(());
@@ -323,39 +491,104 @@ impl SessionRecorder {
         self.record_event(SessionEvent::RawChunk { data })
     }
 
-    /// Snapshot all records.
+    /// Snapshot retained records. Manager-owned connection histories retain the latest 4096 events.
+    ///
+    /// # Errors
+    /// Returns an error if the history lock is poisoned.
     pub fn entries(&self) -> Result<Vec<SessionRecordEntry>, ConnectError> {
-        let guard = self
-            .entries
-            .lock()
-            .map_err(|e| ConnectError::InternalServerError(format!("record lock error: {e}")))?;
-        Ok(guard.clone())
+        Ok(self.history()?.events.iter().cloned().collect())
     }
 
-    /// Clears all recorded events.
+    /// Clears all recorded events and resets both positions to zero.
+    ///
+    /// # Errors
+    /// Returns an error if the history lock is poisoned.
     pub fn clear(&self) -> Result<(), ConnectError> {
-        let mut guard = self
-            .entries
-            .lock()
-            .map_err(|e| ConnectError::InternalServerError(format!("record lock error: {e}")))?;
-        guard.clear();
+        let mut guard = self.history()?;
+        guard.events.clear();
+        guard.offset = 0;
         Ok(())
     }
 
-    /// Export records as JSONL.
+    /// Export all retained records as JSONL.
+    ///
+    /// # Errors
+    /// Returns an error if the history cannot be read or encoded.
     pub fn to_jsonl(&self) -> Result<String, ConnectError> {
-        let entries = self.entries()?;
-        let mut lines = Vec::with_capacity(entries.len());
+        self.export_jsonl(0, |_| true)
+    }
+
+    /// Absolute offset of the first retained event. Advances on connection history eviction.
+    ///
+    /// # Errors
+    /// Returns an error if the history lock is poisoned.
+    pub fn earliest_position(&self) -> Result<usize, ConnectError> {
+        Ok(self.history()?.offset)
+    }
+
+    /// Current entry offset for subsequent incremental exports. Reset it after [`Self::clear`].
+    ///
+    /// # Errors
+    /// Returns an error if the history lock is poisoned.
+    pub fn position(&self) -> Result<usize, ConnectError> {
+        let history = self.history()?;
+        Ok(history.offset + history.events.len())
+    }
+
+    /// Exports retained entries from an absolute offset, skipping any evicted events.
+    /// Use [`Self::export_jsonl_with_range`] to detect gaps during concurrent recording.
+    ///
+    /// # Errors
+    /// Returns an error if the history cannot be read or encoded.
+    pub fn export_jsonl(
+        &self,
+        start: usize,
+        include: impl FnMut(&SessionEvent) -> bool,
+    ) -> Result<String, ConnectError> {
+        self.export_jsonl_with_range(start, include)
+            .map(|(_, jsonl)| jsonl)
+    }
+
+    /// Returns the full retained range and filtered JSONL from `start` in one snapshot.
+    /// If `start < range.start`, events were evicted. Resume at `range.end` even
+    /// when the filter excludes events. Reset the cursor after [`Self::clear`].
+    /// The filter runs after releasing the history lock.
+    ///
+    /// # Errors
+    /// Returns an error if the history cannot be read or encoded.
+    pub fn export_jsonl_with_range(
+        &self,
+        start: usize,
+        mut include: impl FnMut(&SessionEvent) -> bool,
+    ) -> Result<(Range<usize>, String), ConnectError> {
+        let (range, entries) = {
+            let guard = self.history()?;
+            let range = guard.offset..guard.offset + guard.events.len();
+            let entries = guard
+                .events
+                .iter()
+                .skip(start.saturating_sub(guard.offset))
+                .cloned()
+                .collect::<Vec<_>>();
+            (range, entries)
+        };
+        let mut lines = Vec::new();
         for entry in entries {
+            if !include(&entry.event) {
+                continue;
+            }
             let line = serde_json::to_string(&entry).map_err(|e| {
                 ConnectError::InternalServerError(format!("record encode error: {e}"))
             })?;
             lines.push(line);
         }
-        Ok(lines.join("\n"))
+        Ok((range, lines.join("\n")))
     }
 
     /// Restore recorder from JSONL lines.
+    ///
+    /// # Errors
+    /// Returns an error if a nonblank line is invalid or the history lock is poisoned.
     pub fn from_jsonl(jsonl: &str) -> Result<Self, ConnectError> {
         let recorder = Self::new(SessionRecordLevel::Full);
         if jsonl.trim().is_empty() {
@@ -373,12 +606,7 @@ impl SessionRecorder {
             parsed.push(entry);
         }
 
-        let mut guard = recorder
-            .entries
-            .lock()
-            .map_err(|e| ConnectError::InternalServerError(format!("record lock error: {e}")))?;
-        *guard = parsed;
-        drop(guard);
+        recorder.history()?.events = parsed.into();
 
         Ok(recorder)
     }
@@ -413,7 +641,7 @@ impl SessionRecorder {
             .entries
             .lock()
             .map_err(|e| ConnectError::InternalServerError(format!("record lock error: {e}")))?;
-        *guard = filtered;
+        guard.events = filtered.into();
         drop(guard);
         normalized.to_jsonl()
     }
@@ -561,6 +789,95 @@ mod tests {
 {"ts_ms":4,"event":{"kind":"state_changed","state":"config"}}
 {"ts_ms":5,"event":{"kind":"command_output","command":"show version","mode":"Enable","success":true,"content":"ok","all":"show version\nok\nrouter#"}}
 "#;
+
+    #[test]
+    fn connection_history_keeps_absolute_offsets_when_evicting_events() {
+        let mut recorder = SessionRecorder::new(SessionRecordLevel::Full);
+        recorder.scope = RecorderScope::Connection;
+        assert_eq!(recorder.earliest_position().unwrap(), 0);
+        for index in 0..CONNECTION_HISTORY_LIMIT {
+            recorder.record_raw_chunk(index.to_string()).unwrap();
+        }
+        let position = recorder.position().unwrap();
+        recorder.record_raw_chunk("latest".into()).unwrap();
+        assert_eq!(recorder.earliest_position().unwrap(), 1);
+        assert_eq!(recorder.entries().unwrap().len(), CONNECTION_HISTORY_LIMIT);
+        let export = recorder.export_jsonl(position, |_| true).unwrap();
+        assert_eq!(export.lines().count(), 1);
+        assert!(export.contains("latest"));
+        recorder.clear().unwrap();
+        assert_eq!(recorder.earliest_position().unwrap(), 0);
+        assert_eq!(recorder.position().unwrap(), 0);
+    }
+
+    #[test]
+    fn export_reports_eviction_and_resumes_after_writes_during_filtering() {
+        let mut recorder = SessionRecorder::new(SessionRecordLevel::Full);
+        recorder.scope = RecorderScope::Connection;
+        for index in 0..CONNECTION_HISTORY_LIMIT + 2 {
+            recorder.record_raw_chunk(index.to_string()).unwrap();
+        }
+        let (range, jsonl) = recorder
+            .export_jsonl_with_range(0, |event| {
+                if matches!(event, SessionEvent::RawChunk { data } if data == "2") {
+                    recorder.record_raw_chunk("next".into()).unwrap();
+                }
+                false
+            })
+            .unwrap();
+        assert_eq!(range, 2..CONNECTION_HISTORY_LIMIT + 2);
+        assert!(jsonl.is_empty());
+        assert_eq!(recorder.earliest_position().unwrap(), 3);
+        let next = recorder.export_jsonl(range.end, |_| true).unwrap();
+        assert_eq!(next.lines().count(), 1);
+        assert!(next.contains("next"));
+    }
+
+    #[test]
+    fn caller_recorders_keep_history_beyond_the_connection_limit() {
+        let recorder = SessionRecorder::new(SessionRecordLevel::Full);
+        for index in 0..=CONNECTION_HISTORY_LIMIT {
+            recorder.record_raw_chunk(index.to_string()).unwrap();
+        }
+        assert_eq!(recorder.earliest_position().unwrap(), 0);
+        assert_eq!(
+            recorder.entries().unwrap().len(),
+            CONNECTION_HISTORY_LIMIT + 1
+        );
+    }
+
+    #[test]
+    fn authentication_masks_events_before_storage_and_broadcast_without_changing_kind() {
+        for auth in [
+            SshAuthMethod::password("raw_chunk"),
+            SshAuthMethod::private_key("raw_chunk", Some("raw".into())),
+            SshAuthMethod::private_key_allow_vulnerable_rsa("raw_chunk", None),
+            SshAuthMethod::private_key_file("unused", Some("raw_chunk".into())),
+            SshAuthMethod::private_key_file_allow_vulnerable_rsa(
+                "unused",
+                Some("raw_chunk".into()),
+            ),
+            SshAuthMethod::keyboard_interactive(vec![("prompt".into(), "raw_chunk".into())]),
+        ] {
+            let recorder = SessionRecorder::for_authentication(
+                SessionRecordLevel::Full,
+                &auth,
+                Some("privilege"),
+            );
+            let mut receiver = recorder.subscribe();
+            recorder
+                .record_raw_chunk("raw_chunk privilege".into())
+                .expect("record");
+            for entry in [
+                receiver.try_recv().expect("broadcast"),
+                recorder.entries().expect("snapshot").remove(0),
+            ] {
+                assert!(
+                    matches!(entry.event, SessionEvent::RawChunk { data } if data == "*** ***")
+                );
+            }
+        }
+    }
 
     #[test]
     fn recorder_jsonl_roundtrip() {
