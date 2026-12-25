@@ -8,6 +8,7 @@ mod logging;
 mod telnet;
 
 use std::collections::VecDeque;
+use std::net::{Shutdown, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -245,6 +246,35 @@ fn validate_options(options: &InteractiveOptions) -> Result<(), ConnectError> {
     Ok(())
 }
 
+struct HandshakeGuard(Option<TcpStream>);
+
+impl Drop for HandshakeGuard {
+    fn drop(&mut self) {
+        if let Some(socket) = self.0.take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+async fn connect_transport(
+    endpoint: &SshEndpoint,
+    config: Arc<client::Config>,
+    handler: HostKeyVerifier,
+) -> Result<client::Handle<HostKeyVerifier>, ConnectError> {
+    let socket = tokio::net::TcpStream::connect((endpoint.host.as_str(), endpoint.port))
+        .await
+        .map_err(russh::Error::IO)?;
+    if config.nodelay {
+        socket.set_nodelay(true).map_err(russh::Error::IO)?;
+    }
+    let socket = socket.into_std().map_err(russh::Error::IO)?;
+    let mut guard = HandshakeGuard(Some(socket.try_clone().map_err(russh::Error::IO)?));
+    let stream = tokio::net::TcpStream::from_std(socket).map_err(russh::Error::IO)?;
+    let handle = client::connect_stream(config, stream, handler).await?;
+    guard.0 = None;
+    Ok(handle)
+}
+
 impl InteractiveConnection {
     /// Establish and verify a transport before sending any authentication data.
     pub async fn connect(
@@ -264,12 +294,9 @@ impl InteractiveConnection {
                 identity: identity.clone(),
             };
             let remaining = options.connect_timeout.saturating_sub(started.elapsed());
-            tokio::time::timeout(
-                remaining,
-                client::connect(config, (endpoint.host.as_str(), endpoint.port), handler),
-            )
-            .await
-            .map_err(|_| ConnectError::ConnectTimeout(address.clone()))?
+            tokio::time::timeout(remaining, connect_transport(&endpoint, config, handler))
+                .await
+                .map_err(|_| ConnectError::ConnectTimeout(address.clone()))?
         };
         let mut legacy = options.algorithms == InteractiveAlgorithms::LegacyCompatible;
         let mut result = attempt(legacy, None).await;
@@ -717,6 +744,54 @@ impl InteractiveShell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn cancelled_and_timed_out_handshakes_close_the_transport_after_identification() {
+        let root = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let wait = Duration::from_secs(5);
+        for cancel in [true, false] {
+            let endpoint = SshEndpoint {
+                host: "127.0.0.1".into(),
+                port: listener.local_addr().unwrap().port(),
+                user: "fixture".into(),
+            };
+            let options = InteractiveOptions {
+                connect_timeout: if cancel { wait } else { Duration::from_secs(1) },
+                ..Default::default()
+            };
+            let opening = tokio::spawn(InteractiveConnection::connect(
+                endpoint,
+                KnownHosts::new(root.path().join("known_hosts")),
+                options,
+            ));
+            let (peer, _) = timeout(wait, listener.accept()).await.unwrap().unwrap();
+            let mut peer = BufReader::new(peer);
+            peer.write_all(b"SSH-2.0-test\r\n").await.unwrap();
+            let mut banner = String::new();
+            timeout(wait, peer.read_line(&mut banner))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(banner.starts_with("SSH-2.0-"));
+            timeout(wait, peer.read_u8()).await.unwrap().unwrap();
+            if cancel {
+                opening.abort();
+                assert!(opening.await.is_err_and(|error| error.is_cancelled()));
+            } else {
+                assert!(matches!(
+                    timeout(wait, opening).await.unwrap().unwrap(),
+                    Err(ConnectError::ConnectTimeout(_))
+                ));
+            }
+            timeout(wait, peer.read_to_end(&mut Vec::new()))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
 
     #[test]
     fn only_answers_password_challenges() {
