@@ -970,7 +970,9 @@ impl SharedSshClient {
                                 c.len()
                             );
                             self.sender.send(c).await?;
-                        } else if let Some((c, is_record)) = handler.read_need_write(&line_buffer) {
+                        } else if let Some((response, is_record)) =
+                            handler.try_read_need_write(&line_buffer)?
+                        {
                             flush_pending_prompt_lines(
                                 handler,
                                 &mut pending_prompt_lines,
@@ -984,9 +986,9 @@ impl SharedSshClient {
                             trace!(
                                 "Template input required: record_input={}, response_len={}",
                                 is_record,
-                                c.len()
+                                response.len()
                             );
-                            self.sender.send(c).await?;
+                            self.sender.send(response).await?;
                         }
                     }
                 } else {
@@ -1181,6 +1183,11 @@ impl SharedSshClient {
 
             let current_state = self.handler.current_state().to_string();
             if current_state != last_state {
+                if !self.in_hook && current_state == "enable" {
+                    let deferred = std::mem::take(&mut self.deferred_terminal_hooks);
+                    self.run_hook_actions(HookTrigger::AfterConnect, &deferred, sys)
+                        .await?;
+                }
                 let after_enter_hooks = self
                     .handler
                     .hooks()

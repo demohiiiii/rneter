@@ -714,7 +714,7 @@ pub struct SharedSshClient {
     handler: DeviceHandler,
     device_addr: String,
     prompt: String,
-    hooks: SessionHooks,
+    deferred_terminal_hooks: Vec<HookAction>,
     in_hook: bool,
 
     /// SHA-256 digest of the authentication method, used for connection

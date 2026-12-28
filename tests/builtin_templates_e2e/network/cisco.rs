@@ -16,6 +16,11 @@ async fn cisco_xe_full_scenario() {
 }
 
 #[tokio::test]
+async fn cisco_ios_handles_more_prompt() {
+    support::run_pager_scenario("cisco_ios", "Login", "show pages", "--More--").await;
+}
+
+#[tokio::test]
 async fn cisco_ios_autodetected_from_virtual_device() {
     support::run_autodetect_scenario("cisco_ios").await;
 }
@@ -76,7 +81,7 @@ async fn autodetect_and_connect_uses_calling_manager_pool() {
     assert_eq!(
         commands_after_connect
             .iter()
-            .filter(|command| command.as_str() == "terminal pager 0")
+            .filter(|command| command.as_str() == "terminal length 0")
             .count(),
         1,
         "the detected connection should run its after-connect hook once"

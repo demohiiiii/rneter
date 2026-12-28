@@ -1495,7 +1495,7 @@ Hook 复用了 `SessionOperation`，因此既可以执行单条命令，也可�
 
 内置模板也可以提供默认行为，例如：
 
-- Cisco/ASA 会在连接后执行 `terminal pager 0`
+- Cisco IOS/IOS-XE 使用 `terminal length 0`，ASA 使用 `terminal pager 0`。登录到 `>` 且未配置 Enable 密码时，终端初始化会推迟到命令首次进入 Enable。显式设置空密码则发送回车。若设备索要未配置的密码，命令立即返回 `MissingEnablePassword`，该会话不再复用。
 - Juniper 会在连接后执行 `set cli screen-length 0`
 
 Hook 的输出不会并入父命令返回结果，但 Hook 的生命周期事件会进入 session recorder。
@@ -1518,7 +1518,7 @@ Hook 的输出不会并入父命令返回结果，但 Hook 的生命周期事件
 - 仅支持 SSH
 - 当前已覆盖的内置模板：`cisco_ios`、`cisco_xe`、`juniper_junos`、`huawei`、`h3c_comware`、`hp_comware`、`linux`、`hillstone_stoneos`、`arista_eos`、`aruba_aoscx`、`cisco_asa`、`cisco_nxos`、`dell_os10`、`fortinet`、`paloalto_panos`、`ruijie_os`、`zte_zxros`、`checkpoint_gaia`
 - 旧的 rneter 名称如 `cisco`、`juniper`、`h3c`、`hillstone`、`arista`、`paloalto`、`ruijie`、`checkpoint` 仍然可作为别名使用
-- `cisco_asa` 作为独立模板名和自动识别目标暴露，但当前复用已经验证过的 `cisco_ios` handler 行为
+- `cisco_asa` 与 IOS 共用模式切换逻辑，分页命令和分页提示符独立配置。
 - 基于初始 prompt/输出和只读 probe 命令做缓存式打分
 - probe 完成判断对网络风格的 prompt 仍要求严格一致；对于 fish/Linux shell，只要 `user@host` 标识和 prompt 结束符保持稳定，就允许失败状态带来的状态标记变化
 
@@ -1755,8 +1755,8 @@ let report = autodetect_with_builtin_and_templates_and_context(
 
 | 模板名        | 厂商 / 平台               | 主要模式                                | 备注                                                |
 | ------------- | ------------------------- | --------------------------------------- | --------------------------------------------------- |
-| `cisco`       | Cisco IOS / IOS-XE        | `Login`、`Enable`、`Config`             | 也作为 `cisco_asa` 当前已验证的 handler 行为        |
-| `cisco_asa`   | Cisco ASA                 | `Login`、`Enable`、`Config`             | 独立模板名和自动识别目标；复用 `cisco` handler 行为 |
+| `cisco`       | Cisco IOS / IOS-XE        | `Login`、`Enable`、`Config`             | `terminal length 0`、`--More--` |
+| `cisco_asa`   | Cisco ASA                 | `Login`、`Enable`、`Config`             | `terminal pager 0`、`<--- More --->` |
 | `cisco_nxos`  | Cisco NX-OS               | `Login`、`Enable`、`Config`             | Cisco-like 模式切换，包含 NX-OS 分页默认设置        |
 | `juniper`     | Juniper JunOS             | `Enable`、`Config`                      | 支持 JunOS edit prompt prefix 处理                  |
 | `arista`      | Arista EOS                | `Login`、`Enable`、`Config`             | 面向 EOS 的 Cisco-like 模板                         |

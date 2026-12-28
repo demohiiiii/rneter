@@ -1590,7 +1590,7 @@ Hooks reuse `SessionOperation`, so they can run either a single command or a com
 
 Built-in templates can ship sensible defaults. For example:
 
-- Cisco/ASA runs `terminal pager 0` after connect
+- Cisco IOS/IOS-XE uses `terminal length 0`; ASA uses `terminal pager 0`. At a `>` prompt without an Enable password, terminal setup waits until a command enters Enable. An explicitly empty password sends a return. If the device requests an unconfigured password, the command returns `MissingEnablePassword` and the session is discarded.
 - Juniper runs `set cli screen-length 0` after connect
 
 Hook output does not get merged into the parent command result, but hook lifecycle events are recorded by the session recorder.
@@ -1613,7 +1613,7 @@ Current scope:
 - SSH only
 - built-in templates currently covered: `cisco_ios`, `cisco_xe`, `juniper_junos`, `huawei`, `h3c_comware`, `hp_comware`, `linux`, `hillstone_stoneos`, `arista_eos`, `aruba_aoscx`, `cisco_asa`, `cisco_nxos`, `dell_os10`, `fortinet`, `paloalto_panos`, `ruijie_os`, `zte_zxros`, `checkpoint_gaia`
 - legacy rneter names such as `cisco`, `juniper`, `h3c`, `hillstone`, `arista`, `paloalto`, `ruijie`, and `checkpoint` remain accepted as aliases
-- `cisco_asa` is exposed as a distinct template name and autodetect target, but it currently reuses the proven `cisco_ios` handler behavior
+- `cisco_asa` shares the IOS mode transitions but has its own paging command and pager prompt.
 - probe-driven scoring using initial prompt/output plus cached read-only probe commands
 - probe completion keeps exact prompt matching for network-style prompts and tolerates fish/Linux status markers when the shell `user@host` identity and prompt terminator stay stable
 
@@ -1853,8 +1853,8 @@ The library is designed to work with any SSH-enabled network device and Linux se
 
 | Template name | Vendor / platform         | Primary modes                            | Notes                                                                         |
 | ------------- | ------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------- |
-| `cisco`       | Cisco IOS / IOS-XE        | `Login`, `Enable`, `Config`              | Also used as the proven handler behavior for `cisco_asa`                      |
-| `cisco_asa`   | Cisco ASA                 | `Login`, `Enable`, `Config`              | Distinct template name and autodetect target; reuses `cisco` handler behavior |
+| `cisco`       | Cisco IOS / IOS-XE        | `Login`, `Enable`, `Config`              | `terminal length 0`, `--More--` |
+| `cisco_asa`   | Cisco ASA                 | `Login`, `Enable`, `Config`              | `terminal pager 0`, `<--- More --->` |
 | `cisco_nxos`  | Cisco NX-OS               | `Login`, `Enable`, `Config`              | Cisco-like mode transitions with NX-OS paging defaults                        |
 | `juniper`     | Juniper JunOS             | `Enable`, `Config`                       | Supports JunOS edit prompt prefix handling                                    |
 | `arista`      | Arista EOS                | `Login`, `Enable`, `Config`              | Cisco-like template for EOS                                                   |

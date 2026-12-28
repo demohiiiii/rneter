@@ -7,12 +7,16 @@ use std::collections::HashMap;
 
 /// Exports the underlying handler configuration for Cisco IOS/IOS-XE devices.
 pub fn cisco_config() -> DeviceHandlerConfig {
+    cisco_with_paging("terminal length 0", r"\s*--More--\s*")
+}
+
+pub(super) fn cisco_with_paging(command: &str, pager: &str) -> DeviceHandlerConfig {
     let write = vec![input_rule(
         "EnablePassword",
         true,
         "EnablePassword",
         true,
-        &[r"(Enable )?Password:"],
+        &[r"(?i)^\s*(?:enable )?password:\s*$"],
     )];
 
     DeviceHandlerConfig {
@@ -24,7 +28,7 @@ pub fn cisco_config() -> DeviceHandlerConfig {
             prompt_rule("Config", &[r"^\S+\(\S+\)#\s*$"]),
         ],
         write,
-        more_regex: vec![r"\s*<--- More --->\s*".to_string()],
+        more_regex: vec![pager.to_string()],
         error_regex: vec![
             r"% Invalid command at '\^' marker\.".to_string(),
             r"% Invalid parameter detected at '\^' marker\.".to_string(),
@@ -51,7 +55,7 @@ pub fn cisco_config() -> DeviceHandlerConfig {
                 "disable-paging",
                 SessionOperation::from(Command {
                     mode: "Enable".to_string(),
-                    command: "terminal pager 0".to_string(),
+                    command: command.to_string(),
                     ..Command::default()
                 }),
             )],
@@ -72,7 +76,12 @@ mod tests {
 
     #[test]
     fn enable_password_prompt_matches_with_or_without_carriage_return() {
-        for prompt in ["Password: ", "\rPassword: "] {
+        for prompt in [
+            "Password: ",
+            "\rPassword: ",
+            "password:",
+            "Enable Password: ",
+        ] {
             let mut handler = cisco().expect("create cisco device handler");
             handler
                 .dyn_param

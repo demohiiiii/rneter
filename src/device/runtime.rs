@@ -1,6 +1,7 @@
 use log::trace;
 
 use super::{DeviceHandler, latest_terminal_fragment, sanitize_terminal_text};
+use crate::error::ConnectError;
 
 impl DeviceHandler {
     /// Converts a line of output to a state.
@@ -125,6 +126,13 @@ impl DeviceHandler {
 
     /// Checks if a line requires input and returns the input to send.
     pub fn read_need_write(&mut self, line: &str) -> Option<(String, bool)> {
+        self.try_read_need_write(line).ok().flatten()
+    }
+
+    pub(crate) fn try_read_need_write(
+        &self,
+        line: &str,
+    ) -> Result<Option<(String, bool)>, ConnectError> {
         let sanitized_line = sanitize_terminal_text(line);
         let prompt_line = latest_terminal_fragment(&sanitized_line);
         trace!("Checking if input is required: '{:?}'", prompt_line);
@@ -139,15 +147,18 @@ impl DeviceHandler {
                         is_record,
                         cmd.len()
                     );
-                    return Some((cmd.clone(), *is_record));
+                    return Ok(Some((cmd.clone(), *is_record)));
                 }
 
+                if s == "EnablePassword" {
+                    return Err(ConnectError::MissingEnablePassword);
+                }
                 let available_keys: Vec<_> = self.dyn_param.keys().cloned().collect();
                 trace!(
                     "Input rule matched but dynamic response is missing: state='{}', key='{}', available_dyn_keys={:?}",
                     input, s, available_keys
                 );
-                return None;
+                return Ok(None);
             }
             trace!(
                 "Input rule matched static response: state='{}', record_input={}, response_len={}",
@@ -155,13 +166,13 @@ impl DeviceHandler {
                 is_record,
                 s.len()
             );
-            return Some((s.clone(), *is_record));
+            return Ok(Some((s.clone(), *is_record)));
         }
         trace!(
             "No input rule matched: derived_state='{}', prompt_fragment={:?}",
             input, prompt_line
         );
-        None
+        Ok(None)
     }
 
     /// Returns the current state name.

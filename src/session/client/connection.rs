@@ -229,7 +229,7 @@ impl SharedSshClient {
         }
         debug!("Safely closing SSH connection...");
 
-        let before_disconnect_hooks = self.hooks.before_disconnect.clone();
+        let before_disconnect_hooks = self.handler.hooks().before_disconnect.clone();
         if !self.awaiting_prompt
             && let Err(error) = self
                 .run_hook_actions(
@@ -461,13 +461,13 @@ impl SharedSshClient {
                             prompt.push_str(handler.current_prompt().unwrap_or(&buffer));
                             return Ok(());
                         }
-                        if let Some((c, _)) = handler.read_need_write(&buffer) {
+                        if let Some((response, _)) = handler.try_read_need_write(&buffer)? {
                             for pending_line in pending_prompt_lines.drain(..) {
                                 let trimmed_pending = pending_line.trim_end();
                                 handler.read(trimmed_pending);
                             }
                             handler.read(&buffer);
-                            sender_to_shell.send(c).await?;
+                            sender_to_shell.send(response).await?;
                         }
                     }
                 } else {
@@ -496,7 +496,7 @@ impl SharedSshClient {
             sender: sender_to_shell,
             recv: receiver_from_shell,
             device_addr: device_addr.clone(),
-            hooks: handler.hooks().clone(),
+            deferred_terminal_hooks: Vec::new(),
             in_hook: false,
             handler,
             prompt,
@@ -519,7 +519,14 @@ impl SharedSshClient {
             });
         }
 
-        let after_connect_hooks = shared.hooks.after_connect.clone();
+        let mut after_connect_hooks = shared.handler.hooks().after_connect.clone();
+        if shared.handler.current_state() == "login"
+            && !shared.handler.dyn_param.contains_key("EnablePassword")
+        {
+            (shared.deferred_terminal_hooks, after_connect_hooks) = after_connect_hooks
+                .into_iter()
+                .partition(HookAction::defer_until_enable);
+        }
         shared
             .run_hook_actions(HookTrigger::AfterConnect, &after_connect_hooks, None)
             .await?;
@@ -558,7 +565,8 @@ impl SharedSshClient {
         let result = async {
             for action in actions {
                 if let Err(error) = self.run_single_hook(trigger, action, sys).await {
-                    if should_propagate_hook_failure(&action.failure_policy) {
+                    if self.awaiting_prompt || should_propagate_hook_failure(&action.failure_policy)
+                    {
                         return Err(error);
                     }
                     debug!(
@@ -594,12 +602,15 @@ impl SharedSshClient {
             .await
             .map_err(|error| {
                 let (error, _partial_output) = error.into_parts();
-                let error = ConnectError::InternalServerError(format!(
-                    "hook '{}' failed during {}: {}",
-                    action.name,
-                    trigger.label(),
-                    error
-                ));
+                let error = match error {
+                    ConnectError::MissingEnablePassword => error,
+                    _ => ConnectError::InternalServerError(format!(
+                        "hook '{}' failed during {}: {}",
+                        action.name,
+                        trigger.label(),
+                        error
+                    )),
+                };
                 if let Some(recorder) = self.recorder.as_ref() {
                     let _ = recorder.record_event(SessionEvent::HookFailed {
                         trigger: trigger.label().to_string(),

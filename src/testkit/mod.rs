@@ -616,7 +616,7 @@ impl ScriptedHandler {
             .as_ref()
             .map(|pending| pending.response.as_str())
             .or_else(|| self.pending_pager.as_ref().map(|_| " "))?;
-        if self.line_buffer == expected {
+        if !expected.is_empty() && self.line_buffer == expected {
             Some(std::mem::take(&mut self.line_buffer))
         } else {
             None

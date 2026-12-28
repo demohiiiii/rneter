@@ -89,6 +89,11 @@ pub enum ConnectError {
     #[error("invalid SSH authentication configuration: {0}")]
     InvalidSshAuth(String),
 
+    #[error(
+        "device requested an Enable password but none is configured; configure the Enable stage or use Login mode"
+    )]
+    MissingEnablePassword,
+
     /// Fleet execution options are invalid.
     #[error("invalid fleet options: {0}")]
     InvalidFleetOptions(String),
@@ -236,6 +241,7 @@ impl ConnectError {
             Self::ConnectTimeout(target) => Self::ConnectTimeout(target.clone()),
             Self::InitTimeout(message) => Self::InitTimeout(message.clone()),
             Self::InvalidSshAuth(message) => Self::InvalidSshAuth(message.clone()),
+            Self::MissingEnablePassword => Self::MissingEnablePassword,
             _ if error.is_authentication_failure() => Self::AuthenticationFailed(error.to_string()),
             _ if error.is_transient() => Self::ConnectionEstablishmentFailed(error.to_string()),
             _ => Self::InternalServerError(error.to_string()),

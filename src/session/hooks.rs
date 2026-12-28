@@ -50,6 +50,15 @@ pub struct HookAction {
 }
 
 impl HookAction {
+    pub(crate) fn defer_until_enable(&self) -> bool {
+        matches!(self.name.as_str(), "disable-paging" | "set-terminal-width")
+            && self.failure_policy == HookFailurePolicy::BestEffort
+            && matches!(&self.operation, SessionOperation::Command(command)
+                if command.mode.trim().eq_ignore_ascii_case("enable")
+                    && command.dyn_params.enable_password.is_none()
+                    && !command.dyn_params.extra.contains_key("EnablePassword"))
+    }
+
     pub fn new(name: impl Into<String>, operation: SessionOperation) -> Self {
         Self {
             name: name.into(),
@@ -134,6 +143,22 @@ mod tests {
 
         assert_eq!(hook.failure_policy, HookFailurePolicy::BestEffort);
         assert!(!hook.record_output);
+    }
+
+    #[test]
+    fn only_optional_terminal_setup_without_its_own_password_is_deferred() {
+        let mut command = Command {
+            mode: "Enable".into(),
+            command: "terminal length 0".into(),
+            ..Command::default()
+        };
+        let mut action = HookAction::new("disable-paging", command.clone().into());
+        assert!(action.defer_until_enable());
+        action.failure_policy = HookFailurePolicy::Required;
+        assert!(!action.defer_until_enable());
+        assert!(!HookAction::new("custom-init", command.clone().into()).defer_until_enable());
+        command.dyn_params.enable_password = Some(String::new());
+        assert!(!HookAction::new("disable-paging", command.into()).defer_until_enable());
     }
 
     #[test]
