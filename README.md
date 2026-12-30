@@ -519,6 +519,12 @@ authentication data is sent; the application must obtain explicit operator appro
 fingerprint-store path to `KnownHosts`; this store uses `host:port algorithm SHA256:fingerprint`
 records rather than OpenSSH's hashed `known_hosts` format.
 
+For cancellable approval, use `connection.prepare_host_key_acceptance().await?` instead of the
+blocking `accept_host_key()`. It rechecks the store under an exclusive lock, bounded by the
+connection timeout. Recheck authorization promptly, then call `pending.commit()?` on the returned
+guard. This synchronous write returns `HostKeyAcceptance::Pinned` only to the writer and
+`AlreadyKnown` for an existing match. Dropping the guard or cancelling the wait never adds a pin.
+
 ```rust
 use rneter::session::interactive::{
     HostKeyStatus, InteractiveConnection, InteractiveOptions, KnownHosts, PtySize, SshEndpoint,

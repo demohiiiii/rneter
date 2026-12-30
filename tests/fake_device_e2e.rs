@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rneter::device::{DeviceHandlerConfig, input_rule, prompt_rule, transition_rule};
-use rneter::session::interactive::{HostKeyStatus, InteractiveConnection, KnownHosts, SshEndpoint};
+use rneter::session::interactive::{
+    HostKeyAcceptance, HostKeyStatus, InteractiveConnection, KnownHosts, SshEndpoint,
+};
 use rneter::session::live::{LiveError, LiveSharedSession};
 use rneter::session::{
     CmdJob, Command, ConnectionMode, ConnectionPoolConfig, HookAction, RollbackPolicy,
@@ -55,6 +57,86 @@ async fn interactive_first_use_requires_approval_then_recognizes_the_same_device
     let second = connect().await.unwrap();
     assert_eq!(second.host_identity().status, HostKeyStatus::Known);
     assert_eq!(first.host_identity(), second.host_identity());
+}
+
+#[tokio::test]
+async fn interactive_pin_wait_is_cancellable_and_only_the_writer_reports_a_new_key() {
+    let device = FakeSshDevice::spawn(DevicePersona::builtin("linux").unwrap())
+        .await
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("known_hosts");
+    let connect = || {
+        InteractiveConnection::connect(
+            SshEndpoint {
+                host: device.addr().ip().to_string(),
+                port: device.port(),
+                user: device.persona().username.clone(),
+            },
+            KnownHosts::new(&path),
+            Default::default(),
+        )
+    };
+    let mut first = connect().await.unwrap();
+    let mut second = connect().await.unwrap();
+    let pending = first.prepare_host_key_acceptance().await.unwrap();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(60),
+            second.prepare_host_key_acceptance()
+        )
+        .await
+        .is_err()
+    );
+    drop(pending);
+    assert!(std::fs::read(&path).unwrap().is_empty());
+    for connection in [&first, &second] {
+        assert_eq!(connection.host_identity().status, HostKeyStatus::FirstUse);
+    }
+    let accept = async |connection: &mut InteractiveConnection| {
+        connection
+            .prepare_host_key_acceptance()
+            .await
+            .unwrap()
+            .commit()
+            .unwrap()
+    };
+    let (left, right) = tokio::join!(accept(&mut first), accept(&mut second));
+    assert_ne!(left, right);
+    assert!([left, right].contains(&HostKeyAcceptance::Pinned));
+    assert_eq!(accept(&mut first).await, HostKeyAcceptance::AlreadyKnown);
+    assert_eq!(std::fs::read_to_string(path).unwrap().lines().count(), 1);
+    for connection in [&first, &second] {
+        assert_eq!(connection.host_identity().status, HostKeyStatus::Known);
+    }
+}
+
+#[tokio::test]
+async fn interactive_pin_rechecks_the_store_after_handshake() {
+    let device = FakeSshDevice::spawn(DevicePersona::builtin("linux").unwrap())
+        .await
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("known_hosts");
+    let mut connection = InteractiveConnection::connect(
+        SshEndpoint {
+            host: device.addr().ip().to_string(),
+            port: device.port(),
+            user: device.persona().username.clone(),
+        },
+        KnownHosts::new(&path),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    let conflicting = format!("{} ssh-ed25519 SHA256:different\n", device.addr());
+    std::fs::write(&path, &conflicting).unwrap();
+    assert!(matches!(
+        connection.prepare_host_key_acceptance().await,
+        Err(rneter::error::ConnectError::HostKeyChanged { .. })
+    ));
+    assert_eq!(connection.host_identity().status, HostKeyStatus::FirstUse);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), conflicting);
 }
 
 #[tokio::test]

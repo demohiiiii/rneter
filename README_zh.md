@@ -264,6 +264,11 @@ Shell。首次连接时会先报告主机指纹，不会提前发送认证凭据
 `accept_host_key()`。已保存的密钥发生变化时会拒绝连接。`KnownHosts` 使用调用方指定的路径，文件格式为
 `host:port algorithm SHA256:fingerprint`，并非 OpenSSH 的哈希 `known_hosts` 格式。
 
+需要支持取消时，可用 `connection.prepare_host_key_acceptance().await?` 替代阻塞式 `accept_host_key()`。
+该方法在连接超时范围内获取独占锁并复查记录。拿到返回的 `pending` 后请尽快复查授权，再调用
+`pending.commit()?` 同步提交。只有实际新增指纹时才返回 `HostKeyAcceptance::Pinned`，已有相同记录则返回
+`AlreadyKnown`。取消等待或直接丢弃 `pending` 都不会新增指纹。
+
 ```rust
 use rneter::session::interactive::{
     HostKeyStatus, InteractiveConnection, InteractiveOptions, KnownHosts, PtySize, SshEndpoint,

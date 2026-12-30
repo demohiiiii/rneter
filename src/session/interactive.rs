@@ -23,7 +23,7 @@ use super::security::LegacyHostKeyFallback;
 use super::{ConnectionSecurityOptions, SecurityLevel};
 use crate::error::ConnectError;
 
-pub use host_keys::{HostIdentity, HostKeyStatus, KnownHosts};
+pub use host_keys::{HostIdentity, HostKeyAcceptance, HostKeyStatus, KnownHosts, PendingHostKey};
 pub use logging::{SessionLogOptions, SessionLogWriter, format_filename_timestamp};
 pub use telnet::TelnetShell;
 
@@ -149,6 +149,7 @@ pub struct PtySize {
 }
 
 struct HostKeyVerifier {
+    timeout: Duration,
     endpoint: String,
     store: KnownHosts,
     identity: Arc<Mutex<Option<HostIdentity>>>,
@@ -166,12 +167,10 @@ impl client::Handler for HostKeyVerifier {
         };
         let algorithm = key.algorithm().to_string();
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
-        let store = self.store.clone();
-        let endpoint = self.endpoint.clone();
-        let identity =
-            tokio::task::spawn_blocking(move || store.verify(&endpoint, algorithm, fingerprint))
-                .await
-                .map_err(|error| ConnectError::InternalServerError(error.to_string()))??;
+        let identity = self
+            .store
+            .verify(&self.endpoint, algorithm, fingerprint, self.timeout)
+            .await?;
         *self.identity.lock().expect("host-key verifier poisoned") = Some(identity);
         Ok(true)
     }
@@ -289,6 +288,7 @@ impl InteractiveConnection {
         let attempt = async |legacy, host_key: Option<LegacyHostKeyFallback>| {
             let config = build_client_config(legacy, host_key, options.keepalive_interval);
             let handler = HostKeyVerifier {
+                timeout: options.connect_timeout,
                 endpoint: address.clone(),
                 store: store.clone(),
                 identity: identity.clone(),
@@ -369,6 +369,7 @@ impl InteractiveConnection {
             .map_err(ConnectError::RusshError)?;
             let config = build_client_config(legacy, host_key, options.keepalive_interval);
             let handler = HostKeyVerifier {
+                timeout: options.connect_timeout,
                 endpoint: address.clone(),
                 store: store.clone(),
                 identity: identity.clone(),
