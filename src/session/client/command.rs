@@ -7,6 +7,7 @@ use crate::device::{
     sanitize_terminal_text, terminal_fragment_has_pua,
 };
 use regex::RegexSet;
+use zeroize::Zeroizing;
 
 struct PendingResponse<'client> {
     awaiting_prompt: &'client mut bool,
@@ -451,7 +452,7 @@ impl StreamCommandEchoFilter {
         if self.pending_echo_line {
             self.pending_echo_line = false;
             trace!(
-                "Dropping pending command echo line from stream: controls={:?}, raw={raw_line:?}",
+                "Dropping pending command echo line from stream: controls={:?}",
                 terminal_control_summary(raw_line)
             );
             return true;
@@ -461,7 +462,7 @@ impl StreamCommandEchoFilter {
         if !self.expected_lines.is_empty() {
             if self.matches_expected_multiline_echo(&rendered) {
                 trace!(
-                    "Dropping multiline command echo line from stream: rendered={rendered:?}, controls={:?}, raw={raw_line:?}",
+                    "Dropping multiline command echo line from stream: controls={:?}",
                     terminal_control_summary(raw_line)
                 );
                 return true;
@@ -476,7 +477,7 @@ impl StreamCommandEchoFilter {
             || raw_line_has_command_redraw_marker(raw_line, &rendered, &self.sent_command)
         {
             trace!(
-                "Dropping command echo line from stream: rendered={rendered:?}, controls={:?}, raw={raw_line:?}",
+                "Dropping command echo line from stream: controls={:?}",
                 terminal_control_summary(raw_line)
             );
             return true;
@@ -503,7 +504,7 @@ impl StreamCommandEchoFilter {
         if should_suppress {
             self.pending_echo_line = true;
             trace!(
-                "Suppressing command echo fragment from stream: rendered={rendered:?}, controls={:?}, raw={raw_fragment:?}",
+                "Suppressing command echo fragment from stream: controls={:?}",
                 terminal_control_summary(raw_fragment)
             );
         }
@@ -590,6 +591,58 @@ struct RuntimePromptMatcher {
 #[derive(Debug, Default)]
 struct RuntimeCommandInteraction {
     prompts: Vec<RuntimePromptMatcher>,
+}
+
+#[derive(Default)]
+struct PrivateEchoes(Zeroizing<Vec<String>>);
+
+impl PrivateEchoes {
+    fn protect(&mut self, private: &AtomicBool, response: &str) {
+        private.store(true, Ordering::Release);
+        for part in response.split(['\r', '\n']) {
+            let text = sanitize_runtime_prompt(part);
+            let value = text.trim();
+            if !value.is_empty() && !self.0.iter().any(|known| known == value) {
+                self.0.push(value.to_owned());
+            }
+        }
+    }
+
+    fn permits_prompt(&self, before: &str, candidate: &str, transition: Option<&str>) -> bool {
+        let before = sanitize_runtime_prompt(before);
+        let before = latest_terminal_fragment(&before).trim();
+        let sanitized = sanitize_runtime_prompt(candidate);
+        let candidate = latest_terminal_fragment(&sanitized).trim();
+        if candidate.is_empty() || self.0.iter().any(|answer| answer.contains(candidate)) {
+            return false;
+        }
+        if before == candidate {
+            return true;
+        }
+        match transition {
+            Some("enable") => before
+                .strip_suffix('>')
+                .is_some_and(|name| !name.is_empty() && candidate.strip_suffix('#') == Some(name)),
+            Some("root") => {
+                let Some((_, host)) = before.split_once('@') else {
+                    return false;
+                };
+                let Some(host) = host.strip_suffix('$') else {
+                    return false;
+                };
+                let prefix = if before.starts_with('[') {
+                    "[root@"
+                } else {
+                    "root@"
+                };
+                candidate
+                    .strip_prefix(prefix)
+                    .and_then(|text| text.strip_suffix('#'))
+                    == Some(host)
+            }
+            _ => false,
+        }
+    }
 }
 
 impl RuntimeCommandInteraction {
@@ -785,7 +838,7 @@ impl SharedSshClient {
         command: &str,
         timeout: Duration,
     ) -> Result<Output, ConnectError> {
-        self.write_with_timeout_internal(command, timeout, true, &CommandInteraction::default())
+        self.write_with_timeout_internal(command, timeout, None, &CommandInteraction::default())
             .await
     }
 
@@ -793,9 +846,10 @@ impl SharedSshClient {
         &mut self,
         command: &str,
         timeout: Duration,
-        capture_exit_status: bool,
+        transition: Option<&str>,
         interaction: &CommandInteraction,
     ) -> Result<Output, ConnectError> {
+        let capture_exit_status = transition.is_none();
         let runtime_interaction = RuntimeCommandInteraction::build(interaction)?;
         if !self.is_connected() {
             return Err(ConnectError::ConnectClosedError);
@@ -808,7 +862,9 @@ impl SharedSshClient {
         let mode = handler.current_state().to_string();
         let fsm_prompt_before = handler.current_state().to_string();
 
-        while recv.try_recv().is_ok() {}
+        if self.live.is_none() {
+            while recv.try_recv().is_ok() {}
+        }
 
         let prepared = handler.prepare_command_with_marker(command, capture_exit_status);
         let sent_command = prepared.command;
@@ -819,7 +875,18 @@ impl SharedSshClient {
             awaiting_prompt: &mut self.awaiting_prompt,
             shutdown: &self.shutdown,
         };
-        self.sender.send(full_command).await?;
+        let started_at = tokio::time::Instant::now();
+        if let Some(live) = &self.live {
+            let started = tokio::time::timeout(timeout, live.start_command(full_command))
+                .await
+                .map_err(|_| ConnectError::ExecTimeout("waiting for terminal write".into()))?;
+            if let Err(error) = started {
+                *pending.awaiting_prompt = false;
+                return Err(error.into());
+            }
+        } else {
+            self.sender.send(full_command).await?;
+        }
 
         let mut clean_output = String::new();
         let mut raw_output = String::new();
@@ -827,22 +894,34 @@ impl SharedSshClient {
         let mut line = String::new();
         let mut pending_prompt_lines = Vec::new();
         let mut echo_filter = StreamCommandEchoFilter::new(&sent_command);
+        let mut private_echoes = PrivateEchoes::default();
 
-        let result = tokio::time::timeout(timeout, async {
+        let remaining = if self.live.is_some() {
+            timeout.saturating_sub(started_at.elapsed())
+        } else {
+            timeout
+        };
+        let result = tokio::time::timeout(remaining, async {
             let mut is_error = false;
             loop {
                 if let Some(data) = recv.recv().await {
-                    if let Some(recorder) = self.recorder.as_ref() {
+                    if let Some(live) = &mut self.live {
+                        live.consumed += 1;
+                    } else if let Some(recorder) = self.recorder.as_ref() {
                         let _ = recorder.record_raw_chunk(data.clone());
                     }
                     raw_output.push_str(&data);
                     line_buffer.push_str(&data);
 
+                    let private = self
+                        .live
+                        .as_ref()
+                        .is_some_and(|live| live.private.load(Ordering::Acquire));
                     while let Some(newline_pos) = line_buffer.find('\n') {
                         line.clear();
                         line.extend(line_buffer.drain(..=newline_pos));
                         let trim_start = IGNORE_START_LINE.replace(&line, "");
-                        if echo_filter.should_drop_line(trim_start.as_ref()) {
+                        if !private && echo_filter.should_drop_line(trim_start.as_ref()) {
                             continue;
                         }
                         let normalized_fragment = normalize_runtime_output(&trim_start);
@@ -871,86 +950,58 @@ impl SharedSshClient {
                         clean_output.push_str(&trim_start);
                     }
 
-                    if !line_buffer.is_empty() && echo_filter.should_suppress_fragment(&line_buffer)
+                    if !private
+                        && !line_buffer.is_empty()
+                        && echo_filter.should_suppress_fragment(&line_buffer)
                     {
                         continue;
                     }
 
-                    if let Some(prompt_candidate) =
+                    let merged =
                         merge_terminal_prompt_fragments(&pending_prompt_lines, Some(&line_buffer))
-                        && handler.read_prompt(&prompt_candidate)
-                    {
-                        observe_prior_terminal_fragments(handler, &line_buffer, &mut is_error);
-                        handler.read(&prompt_candidate);
-                        let matched_prompt = handler
-                            .current_prompt()
-                            .unwrap_or(&prompt_candidate)
-                            .to_string();
-                        if let Some(recorder) = self.recorder.as_ref()
-                            && *prompt != matched_prompt
-                        {
-                            let _ = recorder.record_event(SessionEvent::PromptChanged {
-                                prompt: matched_prompt.clone(),
-                            });
-                        }
-                        *prompt = matched_prompt;
-                        if is_error {
-                            return Ok(false);
-                        }
-                        return Ok(true);
-                    }
-
-                    if !pending_prompt_lines.is_empty()
-                        && line_buffer.is_empty()
-                        && let Some(prompt_candidate) =
-                            merge_terminal_prompt_fragments(&pending_prompt_lines, None)
-                        && handler.read_prompt(&prompt_candidate)
-                    {
-                        handler.read(&prompt_candidate);
-                        let matched_prompt = handler
-                            .current_prompt()
-                            .unwrap_or(&prompt_candidate)
-                            .to_string();
-                        if let Some(recorder) = self.recorder.as_ref()
-                            && *prompt != matched_prompt
-                        {
-                            let _ = recorder.record_event(SessionEvent::PromptChanged {
-                                prompt: matched_prompt.clone(),
-                            });
-                        }
-                        *prompt = matched_prompt;
-                        if is_error {
-                            return Ok(false);
-                        }
-                        return Ok(true);
-                    }
-
-                    if !line_buffer.is_empty() {
-                        if handler.read_prompt(&line_buffer) {
+                            .filter(|candidate| handler.read_prompt(candidate));
+                    let prompt_candidate = match merged.as_deref() {
+                        Some(candidate) => Some(candidate),
+                        None if !line_buffer.is_empty() && handler.read_prompt(&line_buffer) => {
                             flush_pending_prompt_lines(
                                 handler,
                                 &mut pending_prompt_lines,
                                 &mut clean_output,
                                 &mut is_error,
                             );
-                            observe_prior_terminal_fragments(handler, &line_buffer, &mut is_error);
-                            handler.read(&line_buffer);
-                            let matched_prompt =
-                                handler.current_prompt().unwrap_or(&line_buffer).to_string();
                             clean_output.push_str(&line_buffer);
-                            if let Some(recorder) = self.recorder.as_ref()
-                                && *prompt != matched_prompt
-                            {
-                                let _ = recorder.record_event(SessionEvent::PromptChanged {
-                                    prompt: matched_prompt.clone(),
-                                });
-                            }
-                            *prompt = matched_prompt;
-                            if is_error {
-                                return Ok(false);
-                            }
-                            return Ok(true);
+                            Some(line_buffer.as_str())
                         }
+                        None => None,
+                    };
+                    if let Some(prompt_candidate) = prompt_candidate {
+                        if private
+                            && !private_echoes.permits_prompt(
+                                &prompt_before,
+                                prompt_candidate,
+                                transition,
+                            )
+                        {
+                            continue;
+                        }
+                        observe_prior_terminal_fragments(handler, &line_buffer, &mut is_error);
+                        handler.read(prompt_candidate);
+                        let matched_prompt = handler
+                            .current_prompt()
+                            .unwrap_or(prompt_candidate)
+                            .to_string();
+                        if let Some(recorder) = self.recorder.as_ref()
+                            && *prompt != matched_prompt
+                        {
+                            let _ = recorder.record_event(SessionEvent::PromptChanged {
+                                prompt: matched_prompt.clone(),
+                            });
+                        }
+                        *prompt = matched_prompt;
+                        return Ok(!is_error);
+                    }
+
+                    if !line_buffer.is_empty() {
                         if let Some((c, is_record)) =
                             runtime_interaction.read_need_write(&line_buffer)
                         {
@@ -969,10 +1020,14 @@ impl SharedSshClient {
                                 is_record,
                                 c.len()
                             );
+                            if !is_record && let Some(live) = &self.live {
+                                private_echoes.protect(&live.private, &c);
+                            }
                             self.sender.send(c).await?;
                         } else if let Some((response, is_record)) =
                             handler.try_read_need_write(&line_buffer)?
                         {
+                            let paging = handler.read_more(&line_buffer);
                             flush_pending_prompt_lines(
                                 handler,
                                 &mut pending_prompt_lines,
@@ -988,6 +1043,12 @@ impl SharedSshClient {
                                 is_record,
                                 response.len()
                             );
+                            if let Some(live) = &self.live
+                                && !paging
+                            {
+                                line_buffer.clear();
+                                private_echoes.protect(&live.private, &response);
+                            }
                             self.sender.send(response).await?;
                         }
                     }
@@ -1001,6 +1062,16 @@ impl SharedSshClient {
         })
         .await;
 
+        let private_output = self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.private.load(Ordering::Acquire));
+        if private_output && !matches!(result, Ok(Ok(_))) {
+            clean_output.clear();
+            raw_output.clear();
+            line_buffer.clear();
+            pending_prompt_lines.clear();
+        }
         let success = match result {
             Err(_) => {
                 let mut timeout_output = clean_output.clone();
@@ -1045,12 +1116,15 @@ impl SharedSshClient {
             }
             Ok(Ok(success)) => {
                 *pending.awaiting_prompt = false;
+                if let Some(live) = &self.live {
+                    live.private.store(false, Ordering::Release);
+                }
                 success
             }
         };
 
         let prompt_after = self.handler.current_prompt().map(|v| v.to_string());
-        let output = build_command_output(
+        let mut output = build_command_output(
             &self.handler,
             &clean_output,
             &raw_output,
@@ -1060,6 +1134,10 @@ impl SharedSshClient {
             &sent_command,
             prompt_after,
         );
+        if private_output {
+            output.all.clear();
+            output.content.clear();
+        }
 
         if let Some(recorder) = self.recorder.as_ref() {
             let _ = recorder.record_event(SessionEvent::CommandOutput {
@@ -1137,6 +1215,7 @@ impl SharedSshClient {
         timeout: Duration,
         interaction: &CommandInteraction,
     ) -> Result<Output, ConnectError> {
+        self.refresh_live_prompt()?;
         let handler = &self.handler;
 
         let mode_candidates = mode_candidates(mode)
@@ -1165,9 +1244,14 @@ impl SharedSshClient {
             )
             .await?;
 
-            debug!("Trans state command: {}", t_cmd);
+            debug!("Transitioning to state: {}", target_state);
             let mut mode_output = self
-                .write_with_timeout_internal(&t_cmd, timeout, false, &CommandInteraction::default())
+                .write_with_timeout_internal(
+                    &t_cmd,
+                    timeout,
+                    Some(&target_state),
+                    &CommandInteraction::default(),
+                )
                 .await?;
             all.push_str(mode_output.all.as_str());
             if !mode_output.success {
@@ -1210,7 +1294,7 @@ impl SharedSshClient {
         }
 
         let mut cmd_output = self
-            .write_with_timeout_internal(command, timeout, true, interaction)
+            .write_with_timeout_internal(command, timeout, None, interaction)
             .await?;
         all.push_str(cmd_output.all.as_str());
 

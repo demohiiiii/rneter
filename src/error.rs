@@ -33,6 +33,9 @@ pub enum ConnectError {
     #[error("connection closed")]
     ConnectClosedError,
 
+    #[error(transparent)]
+    LiveSession(#[from] crate::session::live::LiveError),
+
     /// No exit command is defined for the specified state.
     #[error("{0} no exit command")]
     NoExitCommandError(String),

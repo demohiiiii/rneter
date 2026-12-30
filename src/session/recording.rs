@@ -25,7 +25,31 @@ pub enum SessionRecordLevel {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionRecordEntry {
     pub ts_ms: u128,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SessionSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
     pub event: SessionEvent,
+}
+
+impl SessionRecordEntry {
+    /// Create an untagged event, compatible with the original JSONL format.
+    #[must_use]
+    pub fn new(ts_ms: u128, event: SessionEvent) -> Self {
+        Self {
+            ts_ms,
+            source: None,
+            run_id: None,
+            event,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionSource {
+    Interactive,
+    Automated,
 }
 
 /// Options for normalizing JSONL recordings into stable fixtures.
@@ -293,6 +317,8 @@ impl AuthenticationRedactor {
 /// In-memory session recorder.
 #[derive(Clone)]
 pub struct SessionRecorder {
+    source: Option<SessionSource>,
+    run_id: Option<String>,
     id: u64,
     level: SessionRecordLevel,
     scope: RecorderScope,
@@ -340,6 +366,8 @@ impl SessionRecorder {
         let (subscribers, _) = broadcast::channel(RECORDER_BROADCAST_CAPACITY);
         Self {
             id: NEXT_RECORDER_ID.fetch_add(1, Ordering::Relaxed),
+            source: None,
+            run_id: None,
             level,
             scope: RecorderScope::Caller,
             entries: Arc::default(),
@@ -355,6 +383,13 @@ impl SessionRecorder {
     #[must_use]
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    #[must_use]
+    pub fn with_source(mut self, source: SessionSource, run_id: Option<String>) -> Self {
+        self.source = Some(source);
+        self.run_id = run_id;
+        self
     }
 
     /// Creates a recorder that masks authentication data before storage and broadcast.
@@ -463,8 +498,9 @@ impl SessionRecorder {
             None => event,
         };
         let entry = SessionRecordEntry {
-            ts_ms: now_ms(),
-            event,
+            source: self.source,
+            run_id: self.run_id.clone(),
+            ..SessionRecordEntry::new(now_ms(), event)
         };
         let mut guard = self.history()?;
         if self.scope == RecorderScope::Connection && guard.events.len() == CONNECTION_HISTORY_LIMIT
@@ -877,6 +913,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn recording_source_is_optional_and_survives_jsonl_roundtrip() {
+        let event = SessionEvent::StateChanged {
+            state: "login".into(),
+        };
+        let legacy = SessionRecordEntry::new(1, event.clone());
+        let line = serde_json::to_string(&legacy).unwrap();
+        assert_eq!(
+            line,
+            r#"{"ts_ms":1,"event":{"kind":"state_changed","state":"login"}}"#
+        );
+        let recorder = SessionRecorder::from_jsonl(&line)
+            .unwrap()
+            .with_source(SessionSource::Automated, Some("run_1".into()));
+        recorder.record_event(event).unwrap();
+        let entries = SessionRecorder::from_jsonl(&recorder.to_jsonl().unwrap())
+            .unwrap()
+            .entries()
+            .unwrap();
+        assert_eq!(entries[0].source, None);
+        assert_eq!(entries[0].run_id, None);
+        assert_eq!(entries[1].source, Some(SessionSource::Automated));
+        assert_eq!(entries[1].run_id.as_deref(), Some("run_1"));
     }
 
     #[test]

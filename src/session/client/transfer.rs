@@ -18,6 +18,8 @@ impl SharedSshClient {
 
         let result = self
             .client
+            .as_ref()
+            .ok_or(ConnectError::ConnectClosedError)?
             .upload_file(
                 local_path.as_str(),
                 remote_path.clone(),

@@ -560,6 +560,20 @@ already authenticated jump connection. `TelnetShell` offers raw Telnet I/O and N
 Telnet is unencrypted and provides no server identity verification; use it only on a trusted path.
 `SessionLogWriter` can append raw bytes or remove ANSI/VT sequences and add timestamps.
 
+### Sharing a live PTY with automation
+
+`session::live::LiveSharedSession::start(shell, handler, encoding)` takes ownership of a single open shell and returns a session handle and the initial output receiver. `InteractiveShell` and `TelnetShell` implement `ShellIo`. A custom adapter must preserve byte order and support cancelling a pending `read` without losing data. Do not keep a second reader or writer on the underlying PTY.
+
+- Forward `write_interactive()` and `resize()` from your terminal and drain the receiver concurrently. `subscribe_output()` starts at the current tail. On `Lagged`, resynchronize the display; the bounded broadcast does not wait for slow receivers.
+- After a recognized prompt, `acquire_automation_lease().await` takes exclusive control without sending Enter. Handle `DirtyInput` and `PromptUnavailable` rather than submitting the current line. Only call `acquire_after_clear_line()` with explicit user consent to discard unsubmitted input.
+- Use the lease's `execute_command`, `execute_flow` or `execute_tx_workflow`. During handoff and execution, manual writes fail with `AutomatedRunning`. Drop the lease after completion to restore manual input and apply pending dimensions. If a command times out or its future is dropped while waiting for a prompt, the session closes even if the caller still holds the lease. Open a new shell rather than reusing an unknown state.
+- Use `suppress_output()` before sensitive operations and supply a redacting recorder to `record_with()` if needed. Only set `record_input = true` for public runtime prompts and answers. Private replies mute output until the original prompt or an expected privilege prompt on the same device is recognized. An unverified prompt may cause a timeout and disconnect. Device error detection remains active. Keep manual terminal streams out of logs.
+- A lease keeps the terminal alive even without a separate session handle. `device_mode()` reports the last confirmed mode. Use `refresh_device_mode()` to consume pending output before handoff. Execution checks the mode again and refuses to send a command if new output invalidates the check.
+
+For manager lookup, retain the `Registration` returned by `attach_live_session` until detachment. `execute_on_live_session` preserves takeover failures as `ConnectError::LiveSession`. Ordinary pooled operations do not implicitly use a live terminal. `is_closed()` signals that requests are no longer accepted. `close().await` requests shutdown and, like `closed().await`, waits for the actor's bounded transport cleanup.
+
+JSONL recordings without `source` or `run_id` still load. When constructing a `SessionRecordEntry` literal in Rust, supply `source: None, run_id: None` for untagged events, or use `SessionRecordEntry::new(ts_ms, event)`.
+
 For non-interactive Unix commands, the direct SSH `exec` API avoids PTY allocation, prompt parsing,
 and shell status-marker wrapping. It returns stdout, stderr, and the protocol exit status separately:
 

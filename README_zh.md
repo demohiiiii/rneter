@@ -304,6 +304,20 @@ let shell = connection
 不加密，也不验证服务器身份，只应在可信网络路径上使用。`SessionLogWriter` 可追加原始字节，或去除 ANSI/VT
 控制序列并附加时间戳。
 
+### 人工与自动化共享同一 PTY
+
+`session::live::LiveSharedSession::start(shell, handler, encoding)` 接管一个已打开的 Shell，返回会话句柄和首个输出接收器。`InteractiveShell`、`TelnetShell` 已实现 `ShellIo`。自定义适配器必须保序，且取消等待中的 `read` 不能丢数据。不要保留另一条直接读写底层 PTY 的路径。
+
+- 终端调用 `write_interactive()`、`resize()`，并发消费输出。`subscribe_output()` 从当前末尾订阅；收到 `Lagged` 时需要重新同步显示。有界广播不会等慢客户端。
+- 识别到提示符后，用 `acquire_automation_lease().await` 独占控制权，不会发送回车。收到 `DirtyInput` 或 `PromptUnavailable` 时不要替用户提交当前行。仅在用户明确同意丢弃未提交输入后调用 `acquire_after_clear_line()`。
+- 通过租约执行 `execute_command`、`execute_flow` 或 `execute_tx_workflow`。接管和执行期间人工写入返回 `AutomatedRunning`。执行完毕释放租约后恢复输入并应用待处理的窗口尺寸。等待提示符时若命令超时或命令 Future 被丢弃，即使调用方仍持有租约，会话也会关闭。此时应新建 Shell，不复用状态未知的 PTY。
+- 敏感操作前调用 `suppress_output()`，如需录制则用 `record_with()` 传入具备脱敏策略的录制器。只有运行时提示和应答均可公开时才设 `record_input = true`。私密应答后，仅在认出原提示符或同一设备预期的提权提示符时恢复回显。无法确认时可能超时断开，期间仍会识别设备错误。不要记录人工终端原始流。
+- 单独保留租约也能维持会话。`device_mode()` 返回上次确认的模式，归还控制权前可调用 `refresh_device_mode()` 消费待处理输出。执行前会重新核对模式；若核对后又收到设备输出，本次命令不会下发。
+
+若需通过连接管理器查找会话，保留 `attach_live_session` 返回的 `Registration` 直到解绑。`execute_on_live_session` 通过 `ConnectError::LiveSession` 保留接管失败的具体原因。常规连接池操作不会自动接管终端。`is_closed()` 表示不再接受请求。`close().await` 主动请求关闭，和 `closed().await` 一样会等待有超时上限的底层清理结束。
+
+仍可读取没有 `source` 和 `run_id` 的旧 JSONL 录制。Rust 代码若直接构造 `SessionRecordEntry`，无来源标记时请补充 `source: None, run_id: None`，或使用 `SessionRecordEntry::new(ts_ms, event)`。
+
 对于非交互式 Unix 命令，可以使用直接 SSH `exec` API；它不分配 PTY、不做提示符匹配或 Shell 状态标记包装，
 并分别返回 stdout、stderr 和 SSH 协议退出码：
 

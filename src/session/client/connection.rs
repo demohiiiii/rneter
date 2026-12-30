@@ -254,8 +254,10 @@ impl SharedSshClient {
 
         self.closed = true;
         self.shutdown.notify_one();
-        if !self.client.is_closed() {
-            self.client.disconnect().await.map_err(|error| {
+        if let Some(client) = &self.client
+            && !client.is_closed()
+        {
+            client.disconnect().await.map_err(|error| {
                 ConnectError::ssh2_stage("disconnect", self.device_addr.clone(), error)
             })?;
         }
@@ -492,7 +494,8 @@ impl SharedSshClient {
 
         let enable_password_hash = Self::calculate_enable_password_hash(&enable_password);
         let mut shared = Self {
-            client,
+            client: Some(client),
+            live: None,
             sender: sender_to_shell,
             recv: receiver_from_shell,
             device_addr: device_addr.clone(),
@@ -543,7 +546,10 @@ impl SharedSshClient {
     pub fn is_connected(&self) -> bool {
         !self.closed
             && !self.awaiting_prompt
-            && !self.client.is_closed()
+            && self
+                .client
+                .as_ref()
+                .is_none_or(|client| !client.is_closed())
             && !self.sender.is_closed()
     }
 

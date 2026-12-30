@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rneter::device::{DeviceHandlerConfig, input_rule, prompt_rule, transition_rule};
 use rneter::session::interactive::{HostKeyStatus, InteractiveConnection, KnownHosts, SshEndpoint};
+use rneter::session::live::{LiveError, LiveSharedSession};
 use rneter::session::{
     CmdJob, Command, ConnectionMode, ConnectionPoolConfig, HookAction, RollbackPolicy,
     SessionEvent, SessionRecordLevel, SessionRecorder, SessionReplayer, SshConnectionManager,
@@ -54,6 +55,139 @@ async fn interactive_first_use_requires_approval_then_recognizes_the_same_device
     let second = connect().await.unwrap();
     assert_eq!(second.host_identity().status, HostKeyStatus::Known);
     assert_eq!(first.host_identity(), second.host_identity());
+}
+
+#[tokio::test]
+async fn live_session_hands_one_pty_between_human_and_workflow() {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let device = FakeSshDevice::spawn(DevicePersona::builtin("cisco_ios").unwrap())
+            .await
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut ssh = InteractiveConnection::connect(
+            SshEndpoint {
+                host: device.addr().ip().to_string(),
+                port: device.port(),
+                user: device.persona().username.clone(),
+            },
+            KnownHosts::new(directory.path().join("known_hosts")),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        ssh.accept_host_key().unwrap();
+        assert!(
+            ssh.authenticate_password(&device.persona().password)
+                .await
+                .unwrap()
+        );
+        let shell = ssh
+            .open_shell(
+                "xterm",
+                rneter::session::interactive::PtySize {
+                    cols: 120,
+                    rows: 36,
+                    width: 0,
+                    height: 0,
+                },
+            )
+            .await
+            .unwrap();
+        let (live, mut output) = LiveSharedSession::start(
+            shell,
+            device.connection_request().unwrap().handler,
+            Default::default(),
+        );
+        for (input, prompt) in [
+            (String::new(), "Router>"),
+            ("enable\r".into(), "Password: "),
+            (format!("{DEFAULT_ENABLE_PASSWORD}\r"), "Router#"),
+            ("configure terminal\r".into(), "Router(config)#"),
+        ] {
+            if !input.is_empty() {
+                live.write_interactive(input).await.unwrap();
+            }
+            let mut text = String::new();
+            while !text.ends_with(prompt) {
+                text.push_str(&String::from_utf8_lossy(&output.recv().await.unwrap()));
+            }
+        }
+        let mut lease = live.acquire_automation_lease().await.unwrap();
+        assert_eq!(lease.device_mode(), "config");
+        assert_eq!(
+            live.write_interactive("wrong\r").await,
+            Err(LiveError::AutomatedRunning)
+        );
+        assert!(matches!(
+            live.acquire_automation_lease().await,
+            Err(LiveError::AutomatedRunning)
+        ));
+        let command = |text: &str| Command {
+            mode: "Enable".into(),
+            command: text.into(),
+            ..Default::default()
+        };
+        let result = lease
+            .execute_command(command("show version"))
+            .await
+            .unwrap();
+        assert!(result.content.contains("Cisco IOS"));
+        assert_eq!(lease.device_mode(), "enable");
+        let result = lease
+            .execute_tx_workflow(&TxWorkflow {
+                name: "live".into(),
+                fail_fast: true,
+                blocks: vec![TxBlock {
+                    name: "changes".into(),
+                    fail_fast: true,
+                    rollback_policy: RollbackPolicy::PerStep,
+                    steps: vec![
+                        TxStep {
+                            run: command("first").into(),
+                            rollback: Some(command("undo-first").into()),
+                            rollback_on_failure: false,
+                        },
+                        TxStep {
+                            run: command(ERROR_COMMAND).into(),
+                            rollback: None,
+                            rollback_on_failure: false,
+                        },
+                    ],
+                }],
+            })
+            .await
+            .unwrap();
+        assert!(!result.committed);
+        assert_eq!(device.received_commands().last().unwrap(), "undo-first");
+        let mut transcript = String::new();
+        while let Ok(bytes) = output.try_recv() {
+            transcript.push_str(&String::from_utf8_lossy(&bytes));
+        }
+        assert!(transcript.contains("Cisco IOS") && transcript.contains("undo-first"));
+        drop(lease);
+        live.write_interactive("show ip").await.unwrap();
+        assert!(live.has_dirty_input());
+        assert!(matches!(
+            live.acquire_automation_lease().await,
+            Err(LiveError::DirtyInput)
+        ));
+        live.write_interactive(" interface brief\r").await.unwrap();
+        let mut text = String::new();
+        while !text.ends_with("Router#") {
+            text.push_str(&String::from_utf8_lossy(&output.recv().await.unwrap()));
+        }
+        assert!(text.contains("GigabitEthernet"));
+        assert_eq!(device.shell_count(), 1);
+        assert!(
+            !device
+                .received_commands()
+                .iter()
+                .any(|cmd| cmd == "wrong" || cmd == "show ip")
+        );
+        live.close().await;
+    })
+    .await
+    .unwrap();
 }
 
 struct TempKeyFile {

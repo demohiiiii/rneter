@@ -178,11 +178,75 @@ impl SshConnectionManager {
 
         Self {
             inner: Arc::new(ConnectionPoolInner {
+                live: Default::default(),
                 cache,
                 maintenance_started: AtomicBool::new(false),
                 maintenance_period,
             }),
         }
+    }
+
+    /// Register an existing terminal outside the connection pool. Keep the returned guard alive.
+    ///
+    /// # Errors
+    /// Returns [`live::LiveError::AlreadyAttached`] for a duplicate key or
+    /// [`live::LiveError::Closed`] for a terminal that has stopped accepting requests.
+    pub fn attach_live_session(
+        &self,
+        key: &str,
+        session: live::LiveSharedSession,
+    ) -> Result<live::Registration, live::LiveError> {
+        if session.is_closed() {
+            return Err(live::LiveError::Closed);
+        }
+        let mut sessions = self
+            .inner
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sessions
+            .get(key)
+            .and_then(std::sync::Weak::upgrade)
+            .is_some()
+        {
+            return Err(live::LiveError::AlreadyAttached);
+        }
+        let session = Arc::new(session);
+        sessions.insert(key.to_owned(), Arc::downgrade(&session));
+        Ok(live::Registration {
+            key: key.to_owned(),
+            session,
+            pool: Arc::downgrade(&self.inner),
+        })
+    }
+
+    /// Return a registered, open terminal without creating a new connection.
+    #[must_use]
+    pub fn lookup_live_session(&self, key: &str) -> Option<Arc<live::LiveSharedSession>> {
+        self.inner
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)?
+            .upgrade()
+            .filter(|session| !session.is_closed())
+    }
+
+    /// Execute exclusively on the registered terminal, never on a pooled fallback.
+    ///
+    /// # Errors
+    /// Returns [`ConnectError::LiveSession`] if the terminal is unavailable or cannot
+    /// be taken over, or the underlying command error if execution fails.
+    pub async fn execute_on_live_session(
+        &self,
+        key: &str,
+        flow: CommandFlow,
+    ) -> Result<CommandFlowOutput, ConnectError> {
+        let session = self
+            .lookup_live_session(key)
+            .ok_or(live::LiveError::Closed)?;
+        let mut lease = session.acquire_automation_lease().await?;
+        lease.execute_flow(flow).await
     }
 
     /// Close all currently pooled connections for `request.user@addr:port`,

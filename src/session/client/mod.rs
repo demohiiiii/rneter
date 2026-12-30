@@ -7,18 +7,18 @@ mod tx;
 
 use super::TextEncoding;
 
-struct TextStreamDecoder {
+pub(super) struct TextStreamDecoder {
     decoder: encoding_rs::Decoder,
 }
 
 impl TextStreamDecoder {
-    fn new(encoding: TextEncoding) -> Self {
+    pub(super) fn new(encoding: TextEncoding) -> Self {
         Self {
             decoder: encoding.decoder(),
         }
     }
 
-    fn decode(&mut self, chunk: &[u8]) -> String {
+    pub(super) fn decode(&mut self, chunk: &[u8]) -> String {
         self.decode_inner(chunk, false)
     }
 

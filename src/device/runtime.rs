@@ -52,7 +52,6 @@ impl DeviceHandler {
     pub fn read(&mut self, line: &str) {
         let sanitized_line = sanitize_terminal_text(line);
         let prompt_line = latest_terminal_fragment(&sanitized_line);
-        trace!("Read line: '{:?}'", prompt_line);
         let (state_index, state, catch) = self.line2state(prompt_line, true);
         trace!("Converted to state: '{:?}'", state);
         if self.ignore_error(prompt_line) {
@@ -60,7 +59,6 @@ impl DeviceHandler {
             self.current_state_index = 0;
         } else {
             if self.match_prompt(state_index) {
-                trace!("State captured value: '{:?}'", catch);
                 self.sys = catch;
                 self.current_prompt = Some(prompt_line.to_string());
             }
@@ -90,7 +88,6 @@ impl DeviceHandler {
     pub fn read_prompt(&mut self, line: &str) -> bool {
         let sanitized_line = sanitize_terminal_text(line);
         let prompt_line = latest_terminal_fragment(&sanitized_line);
-        trace!("Checking if line is a prompt: '{:?}'", prompt_line);
         let (index, _, _) = self.line2state(prompt_line, false);
         self.match_prompt(index)
     }
@@ -111,7 +108,6 @@ impl DeviceHandler {
 
         let sanitized_line = sanitize_terminal_text(line);
         let prompt_line = latest_terminal_fragment(&sanitized_line).trim_end();
-        trace!("Checking if line is a prompt prefix: '{:?}'", prompt_line);
         prompt_prefix_regex.is_match(prompt_line)
     }
 
@@ -119,7 +115,6 @@ impl DeviceHandler {
     pub fn read_sys_prompt(&mut self, line: &str) -> bool {
         let sanitized_line = sanitize_terminal_text(line);
         let prompt_line = latest_terminal_fragment(&sanitized_line);
-        trace!("Checking if line is a system prompt: '{:?}'", prompt_line);
         let (index, _, _) = self.line2state(prompt_line, false);
         self.match_sys_prompt(index)
     }
@@ -135,7 +130,6 @@ impl DeviceHandler {
     ) -> Result<Option<(String, bool)>, ConnectError> {
         let sanitized_line = sanitize_terminal_text(line);
         let prompt_line = latest_terminal_fragment(&sanitized_line);
-        trace!("Checking if input is required: '{:?}'", prompt_line);
         let (_, input, _) = self.line2state(prompt_line, false);
         if let Some((is_dyn, s, is_record)) = self.input_map.get(input) {
             if *is_dyn {
@@ -168,10 +162,7 @@ impl DeviceHandler {
             );
             return Ok(Some((s.clone(), *is_record)));
         }
-        trace!(
-            "No input rule matched: derived_state='{}', prompt_fragment={:?}",
-            input, prompt_line
-        );
+        trace!("No input rule matched: derived_state='{}'", input);
         Ok(None)
     }
 

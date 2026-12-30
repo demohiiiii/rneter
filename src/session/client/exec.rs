@@ -63,7 +63,9 @@ impl SharedSshClient {
 
         let recorder = self.recorder.as_ref();
         let operation = execute(
-            &self.client,
+            self.client
+                .as_ref()
+                .ok_or(ConnectError::ConnectClosedError)?,
             &self.device_addr,
             command,
             self.output_encoding,

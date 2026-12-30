@@ -401,6 +401,7 @@ impl EdgeSpec {
 /// Immutable behavior shared by every connection of one fake device.
 #[derive(Debug)]
 struct EngineSpec {
+    shells: Arc<AtomicUsize>,
     prompts: HashMap<String, String>,
     edges: HashMap<String, Vec<EdgeSpec>>,
     challenges: HashMap<String, PersonaChallenge>,
@@ -480,6 +481,7 @@ impl EngineSpec {
             auth_delay: persona.faults.auth_delay,
             command_delay: persona.faults.command_delay,
             reject_shell: persona.faults.reject_shell,
+            shells: Arc::default(),
             remaining_auth_rejections: AtomicUsize::new(persona.faults.reject_auth_attempts),
             remaining_command_disconnects: Mutex::new(persona.faults.disconnect_commands.clone()),
         })
@@ -948,6 +950,7 @@ impl server::Handler for ScriptedHandler {
             return Ok(());
         }
         session.channel_success(channel)?;
+        self.spec.shells.fetch_add(1, Ordering::Relaxed);
         session.data(
             channel,
             format!("{}\r\n{}", self.spec.banner, self.spec.prompt(&self.state)),
@@ -1020,6 +1023,7 @@ impl server::Handler for ScriptedHandler {
 ///
 /// The listener stops when this handle is dropped.
 pub struct FakeSshDevice {
+    shells: Arc<AtomicUsize>,
     addr: SocketAddr,
     persona: DevicePersona,
     log: Arc<Mutex<Vec<String>>>,
@@ -1110,6 +1114,7 @@ impl FakeSshDevice {
         });
 
         let spec = Arc::new(EngineSpec::from_persona(&persona)?);
+        let shells = spec.shells.clone();
         let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let accept_log = log.clone();
         let accept_task = tokio::spawn(async move {
@@ -1128,6 +1133,7 @@ impl FakeSshDevice {
         });
 
         Ok(Self {
+            shells,
             addr,
             persona,
             log,
@@ -1193,6 +1199,10 @@ impl FakeSshDevice {
     /// The ephemeral port the fake device listens on.
     pub fn port(&self) -> u16 {
         self.addr.port()
+    }
+
+    pub fn shell_count(&self) -> usize {
+        self.shells.load(Ordering::Relaxed)
     }
 
     /// The persona this device impersonates.

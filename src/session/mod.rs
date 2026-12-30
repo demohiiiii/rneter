@@ -44,7 +44,7 @@ pub(crate) use hooks::HookTrigger;
 pub use hooks::{HookAction, HookFailurePolicy, SessionHooks};
 pub use recording::{
     AuthenticationRedactor, NormalizeOptions, ReplayContext, SessionEvent, SessionEventRedactor,
-    SessionRecordEntry, SessionRecordLevel, SessionRecorder, SessionReplayer,
+    SessionRecordEntry, SessionRecordLevel, SessionRecorder, SessionReplayer, SessionSource,
 };
 pub use security::{ConnectionSecurityOptions, SecurityLevel};
 pub use transaction::{
@@ -708,7 +708,8 @@ impl ExecutionContext {
 
 /// A shared SSH client instance with state machine tracking.
 pub struct SharedSshClient {
-    client: Client,
+    client: Option<Client>,
+    live: Option<live::LiveClient>,
     sender: Sender<String>,
     recv: Receiver<String>,
     handler: DeviceHandler,
@@ -1345,6 +1346,7 @@ impl ConnectionCacheKey {
 type CachedConnection<T> = (mpsc::Sender<CmdJob>, Arc<T>, bool);
 
 struct ConnectionPoolInner {
+    live: std::sync::Mutex<HashMap<String, std::sync::Weak<live::LiveSharedSession>>>,
     cache: Cache<ConnectionCacheKey, CachedConnection<RwLock<SharedSshClient>>>,
     /// Whether the pool maintenance task has been started.
     maintenance_started: AtomicBool,
@@ -1370,6 +1372,7 @@ mod device_session;
 mod fleet;
 mod hooks;
 pub mod interactive;
+pub mod live;
 mod manager;
 pub mod profiles;
 mod recording;
