@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 350" width="1200" height="350" role="img" aria-labelledby="title desc">
+  <title id="title">rneter — Network automation in Rust</title>
+  <desc id="desc">An example transaction creates VLAN 42. When the port assignment fails, the configured rollback removes the new VLAN.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="0.4">
+      <stop stop-color="#0b1120"/><stop offset="1" stop-color="#112638"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#13938e" stop-opacity=".32"/><stop offset="1" stop-color="#13938e" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="mesh" width="80" height="40" patternUnits="userSpaceOnUse">
+      <path d="M0 0 80 40M0 40 80 0" fill="none" stroke="#78c3d1" stroke-width=".75" opacity=".13"/>
+      <circle cx="40" cy="20" r="1.6" fill="#7bcdd4" opacity=".26"/>
+    </pattern>
+    <linearGradient id="lid" x2="1" y2=".8">
+      <stop stop-color="#31667a"/><stop offset="1" stop-color="#162f47"/>
+    </linearGradient>
+    <linearGradient id="face">
+      <stop stop-color="#142437"/><stop offset="1" stop-color="#0a1727"/>
+    </linearGradient>
+    <g id="port">
+      <rect width="14" height="14" rx="2" fill="#061521" stroke="#4a7589"/>
+      <path d="M3 4h8v5H9v2H5V9H3z" fill="#264355"/>
+    </g>
+    <g id="bank">
+      <use href="#port"/><use href="#port" x="18"/><use href="#port" x="36"/><use href="#port" x="54"/>
+      <path d="M2 -4h6m30 0h6m12 0h6" stroke="#74f9c4" stroke-width="2.5"/>
+    </g>
+    <g id="switch">
+      <path d="M0 0 180 -90 340 -10 160 80Z" fill="url(#lid)" stroke="#89d7df" stroke-width="1.6"/>
+      <path d="M0 0 160 80v40L0 40Z" fill="#1e4055" stroke="#689bab" stroke-width="1.5"/>
+      <path d="M160 80 340 -10v40l-180 90Z" fill="url(#face)" stroke="#79b9cb" stroke-width="1.5"/>
+      <g transform="matrix(1 .5 0 1 0 0)">
+        <path d="M17 12v16m6 -16v16m6 -16v16m6 -16v16m6 -16v16m6 -16v16m6 -16v16m6 -16v16m6 -16v16m6 -16v16m6 -16v16m6 -16v16" stroke="#0b2335" stroke-width="3"/>
+        <path d="M126 20h18" stroke="#90f5ca" stroke-width="4"/>
+      </g>
+      <g transform="matrix(1 -.5 0 1 160 80)">
+        <use href="#bank" x="12" y="16"/><use href="#bank" x="88" y="16"/>
+        <circle cx="168" cy="20" r="3" fill="#bdfb83"/>
+      </g>
+    </g>
+    <g id="device" transform="scale(.32)">
+      <use href="#switch" y="38"/>
+      <use href="#switch"/>
+      <g transform="matrix(1 -.5 1 .5 167 -4)" fill="none" stroke="#91f5cd" stroke-linecap="round" stroke-linejoin="round" stroke-width="9">
+        <path d="M-32-16 -14 0 -32 16M-5 16H27"/>
+      </g>
+    </g>
+    <path id="r" d="M0 0v-58m0 28q0-28 29-28h5"/>
+    <path id="e" d="M54-9Q46 1 28 1C-10 1-9-58 28-58Q55-58 55-29H1"/>
+  </defs>
+  <rect width="1200" height="350" rx="20" fill="url(#bg)"/>
+  <rect width="1200" height="350" rx="20" fill="url(#mesh)" opacity=".48"/>
+  <ellipse cx="287" cy="260" rx="404" ry="148" fill="url(#glow)"/>
+  <g transform="translate(66 122) scale(.88)" fill="none" stroke="#f3f9fc" stroke-width="15" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#r"/><path d="M57 0v-57m0 25q0-26 26-26t26 26V0"/>
+    <use href="#e" x="133"/><path d="M219-80v60q0 20 21 20h5m-41-56h39"/>
+    <use href="#e" x="264"/><use href="#r" x="343"/>
+    <path d="M399 0h37" stroke="#71f2c4" stroke-linecap="square"/>
+  </g>
+  <text x="62" y="176" font-family="'DejaVu Sans', sans-serif" font-size="27" fill="#d0e9ed" letter-spacing=".7">Network automation in Rust</text>
+  <g fill="none" stroke-linejoin="round" stroke-width="2">
+    <path d="M0 317l112-56h292l84-42h53M0 243l126 63 120-60 158 65 104-52h33" stroke="#438296"/>
+    <path d="M115 260l88-44h115l85 44 96-48h42M261 260v-44" stroke="#6decc4"/>
+    <circle cx="261" cy="216" r="5" fill="#102537" stroke="#6decc4"/>
+  </g>
+  <use href="#device" x="61" y="257"/><use href="#device" x="207" y="257"/><use href="#device" x="350" y="257"/>
+  <rect x="525" y="31" width="629" height="288" rx="18" fill="#091524" stroke="#345269" stroke-width="2"/>
+  <path d="M526 93h627" stroke="#294459" stroke-width="2"/>
+  <g font-family="'DejaVu Sans Mono', monospace" font-size="22">
+    <text x="565" y="70" fill="#71f2c4" font-weight="bold">TxWorkflow<tspan fill="#7395ad"> / </tspan><tspan fill="#c0d8e7" font-weight="normal">access-port</tspan></text>
+    <g fill="#54768b"><circle cx="1072" cy="62" r="5"/><circle cx="1092" cy="62" r="5"/><circle cx="1112" cy="62" r="5"/></g>
+    <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M584 155v33" stroke="#59899c"/>
+      <path d="M584 222v33" stroke="#f6c779" stroke-dasharray="3 6"/>
+      <circle cx="584" cy="137" r="18" fill="#103a39" stroke="#71f2c4"/>
+      <path d="M576 137l6 6 10-12" stroke="#71f2c4"/>
+      <circle cx="584" cy="205" r="18" fill="#432636" stroke="#ff9296"/>
+      <path d="M578 199l12 12m0-12-12 12" stroke="#ff9296"/>
+      <circle cx="584" cy="273" r="18" fill="#3c3024" stroke="#f6c779"/>
+      <path d="M580 263l-5 5 5 5m-4-5h10a6 6 0 0 1 0 12h-5" stroke="#f6c779"/>
+    </g>
+    <g fill="#f3f9fc" font-size="24">
+      <text x="630" y="145">Create VLAN 42</text>
+      <text x="630" y="213">Assign port Gi0/2</text>
+      <text x="630" y="281">Remove VLAN 42</text>
+    </g>
+    <g text-anchor="end" font-size="20" letter-spacing="1.5" font-weight="bold">
+      <text x="1116" y="144" fill="#71f2c4">APPLIED</text>
+      <text x="1116" y="212" fill="#ff9296">FAILED</text>
+      <text x="1116" y="280" fill="#f6c779">ROLLBACK</text>
+    </g>
+  </g>
+</svg>
