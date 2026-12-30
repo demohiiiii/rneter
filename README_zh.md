@@ -51,6 +51,7 @@
 - **模板自动识别**：在创建完整状态机会话前，先对内置模板做探测打分和候选排序
 - **SFTP 文件上传**：可向开启 SSH `sftp` 子系统的远端主机上传本地文件
 - **交互式终端**：在连接池命令 API 之外，提供原始 SSH/PTY 和 Telnet Shell
+- **共享终端**：通过 `LiveSharedSession` 和 `AutomationLease` 在已有终端中执行命令和工作流，不会自动提交用户尚未确认的输入
 - **SSH 直接 Exec**：执行非交互命令并分别取得 stdout、stderr 与协议退出码
 - **多行命令执行**：可将换行命令拆分为独立设备操作，也可保留为一条命令执行
 - **完整回显诊断**：通过 `Output.all` 查看命令回显和设备语法错误上下文
@@ -61,13 +62,13 @@
 
 ## 安装
 
-构建当前开发分支需要 Rust 1.89 或更高版本。
+rneter 0.6 需要 Rust 1.89 或更高版本。
 
 在你的 `Cargo.toml` 中添加：
 
 ```toml
 [dependencies]
-rneter = "0.5.0"
+rneter = "0.6.0"
 ```
 
 ## 快速开始
@@ -1192,7 +1193,7 @@ let block = templates::build_tx_block(
 
 ```toml
 [dev-dependencies]
-rneter = { version = "0.5.0", features = ["testkit"] }
+rneter = { version = "0.6.0", features = ["testkit"] }
 ```
 
 每个内置模板都有现成的 persona。模拟设备的状态机与客户端模板派生自同一份 `DeviceHandlerConfig`，模板变更永远不会与模拟实现悄悄脱节：

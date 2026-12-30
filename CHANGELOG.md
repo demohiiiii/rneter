@@ -2,30 +2,30 @@
 
 All notable changes to this project are documented in this file.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-30
 
 ### New Features
 
+- Added `SshConnectionManager::open_session()` and `DeviceSession` to reuse connection settings across commands and flows, retain session recordings across reconnects and return partial results through `execute_flow_detailed()`.
+- Added `LiveSharedSession` and `AutomationLease` to share a single SSH or Telnet shell between a terminal user and automation. The lease takes exclusive control for commands, flows and transaction workflows with rollback, without submitting unfinished input.
+- Added `TxBlock::from_steps()` and compensation planning in reverse execution order for committed blocks and workflows.
 - Added unpooled interactive SSH connections and raw PTY shells with explicit first-use host-key approval, changed-key rejection, private-key/agent/password authentication, keepalives, and jump-host tunnels.
+- Added `prepare_host_key_acceptance()` for cancellable lock waits. `commit()` distinguishes a newly pinned fingerprint from one already saved by another connection. The synchronous `accept_host_key()` remains available.
 - Added raw Telnet shell I/O with option negotiation, terminal type reporting, and NAWS resize support.
-- Added direct SSH `exec` operations with separate stdout/stderr streams, exit status and signal reporting, an overall timeout, and optional session recording.
+- Added `exec_with_context()` for non-interactive commands on a separate, uncached SSH connection, with separate stdout/stderr streams, exit status and signal reporting, an overall timeout, and optional session recording.
 - Added passive `DeviceObserver` template recognition for existing terminal sessions, plus caller-managed persistent connection profiles and confirmed device-template records.
 - Expanded the optional `testkit` with SSH exec-only server behavior and regression coverage for shell syntax, Telnet negotiation, host-key verification, and interactive logs.
 
 ### Behavior and Security
 
 - Updated `russh`, `async-ssh2-tokio`, `curve25519-dalek`, `serde_json`, and `tokio` to address dependency audit findings. Removed the audit exception for `RUSTSEC-2023-0071` after upgrading to `rsa` 0.10.0. RSA private keys still require explicit opt-in.
-- Interactive SSH credentials and shell requests are blocked until the first-use fingerprint is explicitly accepted; a changed key for a saved endpoint is rejected. The caller supplies the fingerprint-store path.
+- Interactive SSH blocks authentication and shell requests until the caller accepts the first-use fingerprint. It rejects changed keys and uses a caller-supplied `KnownHosts` store independent of the connection manager's host-key configuration.
+- Cancelled or timed-out SSH handshakes close the underlying socket. Interrupted commands discard the affected shell so later commands cannot consume stale output.
+- Live sessions suppress private replies until a trusted prompt returns. Recordings can distinguish interactive and automated events by source and run ID.
+- Corrected Cisco IOS/XE and ASA paging and Enable prompts. Passwordless mode transitions work without a configured Enable password; an actual password challenge returns `ConnectError::MissingEnablePassword` if none is configured.
 - Telnet remains cleartext and does not provide server identity verification; use it only on trusted network paths.
 - Exit-status capture now uses per-command markers and compound-shell wrapping for comments, multiline input, and background commands. Device error matching is narrower so ordinary configuration lines containing `%` or `^` are not automatically treated as failures.
 - Session log markers reject control characters to prevent forged or terminal-active records.
-
-### Migration Notes
-
-- The updated SSH dependencies require Rust 1.89 or newer.
-- `FaultInjection` gained the public `reject_shell` field. Callers constructing it with a struct literal must initialize this field or use `FaultInjection::new()` and its builder methods.
-- `exec_with_context()` opens a separate, uncached SSH connection. Prefer it for non-interactive commands that need protocol-level exit codes; it does not use templates, PTYs, or shell prompt handling.
-- Interactive SSH uses a separate caller-managed fingerprint format and does not reuse the legacy connection manager's host-key configuration. Applications must implement an explicit first-use confirmation UI.
 
 ## [0.5.3] - 2026-10-16
 

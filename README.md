@@ -51,6 +51,7 @@
 - **Template Autodetect**: Rank built-in templates by scored probe matches before creating a full state-machine session
 - **SFTP File Uploads**: Upload local files to remote hosts that expose the SSH `sftp` subsystem
 - **Interactive Shells**: Run raw SSH/PTY sessions or Telnet shells alongside the pooled device-command API
+- **Shared Terminals**: Use `LiveSharedSession` and `AutomationLease` to run commands and workflows on an existing terminal without submitting unfinished input
 - **Direct SSH Exec**: Execute non-interactive commands with separate stdout/stderr and protocol exit status
 - **Multiline Commands**: Split newline-separated command text into independently tracked device operations or preserve it as one command
 - **Full Output Diagnostics**: Inspect echoed commands and device syntax-error context through `Output.all`
@@ -61,13 +62,13 @@
 
 ## Installation
 
-Building the current development branch requires Rust 1.89 or newer.
+rneter 0.6 requires Rust 1.89 or newer.
 
 Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-rneter = "0.5.0"
+rneter = "0.6.0"
 ```
 
 ## Quick Start
@@ -1244,7 +1245,7 @@ Enable it in your `dev-dependencies`:
 
 ```toml
 [dev-dependencies]
-rneter = { version = "0.5.0", features = ["testkit"] }
+rneter = { version = "0.6.0", features = ["testkit"] }
 ```
 
 Every built-in template has a ready-made persona. The simulated state machine
