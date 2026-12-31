@@ -43,10 +43,11 @@ fn flush_pending_prompt_lines(
     pending_prompt_lines: &mut Vec<String>,
     clean_output: &mut String,
     is_error: &mut bool,
+    prefer_sys: bool,
 ) {
     for pending_line in pending_prompt_lines.drain(..) {
         let trimmed_line = pending_line.trim_end();
-        handler.read(trimmed_line);
+        handler.read_with_sys_preference(trimmed_line, prefer_sys);
         if handler.error() {
             *is_error = true;
         }
@@ -58,6 +59,7 @@ fn observe_prior_terminal_fragments(
     handler: &mut DeviceHandler,
     buffer: &str,
     is_error: &mut bool,
+    prefer_sys: bool,
 ) {
     let fragments: Vec<_> = buffer
         .split(['\n', '\r'])
@@ -65,7 +67,7 @@ fn observe_prior_terminal_fragments(
         .collect();
 
     for fragment in fragments.iter().take(fragments.len().saturating_sub(1)) {
-        handler.read(fragment.trim_end());
+        handler.read_with_sys_preference(fragment.trim_end(), prefer_sys);
         if handler.error() {
             *is_error = true;
         }
@@ -838,8 +840,14 @@ impl SharedSshClient {
         command: &str,
         timeout: Duration,
     ) -> Result<Output, ConnectError> {
-        self.write_with_timeout_internal(command, timeout, None, &CommandInteraction::default())
-            .await
+        self.write_with_timeout_internal(
+            command,
+            timeout,
+            None,
+            false,
+            &CommandInteraction::default(),
+        )
+        .await
     }
 
     async fn write_with_timeout_internal(
@@ -847,6 +855,7 @@ impl SharedSshClient {
         command: &str,
         timeout: Duration,
         transition: Option<&str>,
+        prefer_sys: bool,
         interaction: &CommandInteraction,
     ) -> Result<Output, ConnectError> {
         let capture_exit_status = transition.is_none();
@@ -938,10 +947,11 @@ impl SharedSshClient {
                             &mut pending_prompt_lines,
                             &mut clean_output,
                             &mut is_error,
+                            prefer_sys,
                         );
 
                         let trimmed_line = trim_start.trim_end();
-                        handler.read(trimmed_line);
+                        handler.read_with_sys_preference(trimmed_line, prefer_sys);
 
                         if handler.error() {
                             is_error = true;
@@ -968,6 +978,7 @@ impl SharedSshClient {
                                 &mut pending_prompt_lines,
                                 &mut clean_output,
                                 &mut is_error,
+                                prefer_sys,
                             );
                             clean_output.push_str(&line_buffer);
                             Some(line_buffer.as_str())
@@ -984,8 +995,13 @@ impl SharedSshClient {
                         {
                             continue;
                         }
-                        observe_prior_terminal_fragments(handler, &line_buffer, &mut is_error);
-                        handler.read(prompt_candidate);
+                        observe_prior_terminal_fragments(
+                            handler,
+                            &line_buffer,
+                            &mut is_error,
+                            prefer_sys,
+                        );
+                        handler.read_with_sys_preference(prompt_candidate, prefer_sys);
                         let matched_prompt = handler
                             .current_prompt()
                             .unwrap_or(prompt_candidate)
@@ -1010,8 +1026,9 @@ impl SharedSshClient {
                                 &mut pending_prompt_lines,
                                 &mut clean_output,
                                 &mut is_error,
+                                prefer_sys,
                             );
-                            handler.read(&line_buffer);
+                            handler.read_with_sys_preference(&line_buffer, prefer_sys);
                             if !is_record {
                                 line_buffer.clear();
                             }
@@ -1033,8 +1050,9 @@ impl SharedSshClient {
                                 &mut pending_prompt_lines,
                                 &mut clean_output,
                                 &mut is_error,
+                                prefer_sys,
                             );
-                            handler.read(&line_buffer);
+                            handler.read_with_sys_preference(&line_buffer, prefer_sys);
                             if !is_record {
                                 line_buffer.clear();
                             }
@@ -1216,8 +1234,6 @@ impl SharedSshClient {
         interaction: &CommandInteraction,
     ) -> Result<Output, ConnectError> {
         self.refresh_live_prompt()?;
-        let handler = &self.handler;
-
         let mode_candidates = mode_candidates(mode)
             .map(str::to_ascii_lowercase)
             .collect::<Vec<_>>();
@@ -1225,6 +1241,9 @@ impl SharedSshClient {
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>();
+        let prefer_sys = self.handler.requests_sys_prompt(&mode_refs);
+        self.handler.reclassify_prompt(prefer_sys);
+        let handler = &self.handler;
         let mut last_state = self.handler.current_state().to_string();
 
         let (_target_mode, trans_cmds) = handler.trans_state_write_candidates(&mode_refs, sys)?;
@@ -1250,6 +1269,7 @@ impl SharedSshClient {
                     &t_cmd,
                     timeout,
                     Some(&target_state),
+                    prefer_sys,
                     &CommandInteraction::default(),
                 )
                 .await?;
@@ -1294,7 +1314,7 @@ impl SharedSshClient {
         }
 
         let mut cmd_output = self
-            .write_with_timeout_internal(command, timeout, None, interaction)
+            .write_with_timeout_internal(command, timeout, None, prefer_sys, interaction)
             .await?;
         all.push_str(cmd_output.all.as_str());
 
@@ -1385,6 +1405,7 @@ mod tests {
             &mut handler,
             "Password: \r% Access denied\rRouter>",
             &mut is_error,
+            false,
         );
 
         assert!(is_error);

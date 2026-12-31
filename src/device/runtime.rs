@@ -8,7 +8,12 @@ impl DeviceHandler {
     ///
     /// Matches the line against all known regex patterns and returns the corresponding state.
     /// If no match is found, defaults to the "Output" state.
-    fn line2state(&self, line: &str, need_catch: bool) -> (usize, &str, Option<String>) {
+    fn line2state(
+        &self,
+        line: &str,
+        need_catch: bool,
+        prefer_sys: bool,
+    ) -> (usize, &str, Option<String>) {
         let matches: Vec<_> = self.all_regex.matches(line).into_iter().collect();
         if matches.is_empty() {
             let state = self
@@ -20,17 +25,18 @@ impl DeviceHandler {
         }
 
         let mut current_state_catch = None;
-        let index = match matches.first() {
-            Some(v) => *v,
-            None => {
-                let state = self
-                    .all_states
-                    .first()
-                    .map(|s| s.as_str())
-                    .unwrap_or("output");
-                return (0, state, None);
-            }
-        };
+        let index = matches
+            .iter()
+            .copied()
+            .find(|index| {
+                prefer_sys
+                    && self
+                        .regex_index_map
+                        .get(index)
+                        .is_some_and(|state_index| self.match_sys_prompt(*state_index))
+            })
+            .or_else(|| matches.first().copied())
+            .unwrap_or(0);
 
         if need_catch
             && let Some((regex, catch)) = self.catch_map.get(&index)
@@ -50,9 +56,14 @@ impl DeviceHandler {
 
     /// Reads a line of output and updates the current state.
     pub fn read(&mut self, line: &str) {
+        self.read_with_sys_preference(line, false);
+    }
+
+    /// Reads a line of output and optionally prefers system-specific prompts.
+    pub fn read_with_sys_preference(&mut self, line: &str, prefer_sys: bool) {
         let sanitized_line = sanitize_terminal_text(line);
         let prompt_line = latest_terminal_fragment(&sanitized_line);
-        let (state_index, state, catch) = self.line2state(prompt_line, true);
+        let (state_index, state, catch) = self.line2state(prompt_line, true, prefer_sys);
         trace!("Converted to state: '{:?}'", state);
         if self.ignore_error(prompt_line) {
             trace!("Ignoring error state");
@@ -65,6 +76,24 @@ impl DeviceHandler {
 
             self.current_state_index = state_index;
         }
+    }
+
+    /// Reclassifies the last observed prompt using the requested prompt priority.
+    pub fn reclassify_prompt(&mut self, prefer_sys: bool) {
+        let Some(prompt) = self.current_prompt.clone() else {
+            return;
+        };
+        self.read_with_sys_preference(&prompt, prefer_sys);
+    }
+
+    /// Returns whether a command should prefer a system-specific prompt match.
+    pub fn requests_sys_prompt(&self, modes: &[&str]) -> bool {
+        modes.iter().any(|mode| {
+            let mode = mode.trim();
+            self.all_states.iter().enumerate().any(|(index, state)| {
+                state.eq_ignore_ascii_case(mode) && self.match_sys_prompt(index)
+            })
+        })
     }
 
     fn ignore_error(&self, line: &str) -> bool {
@@ -88,7 +117,7 @@ impl DeviceHandler {
     pub fn read_prompt(&mut self, line: &str) -> bool {
         let sanitized_line = sanitize_terminal_text(line);
         let prompt_line = latest_terminal_fragment(&sanitized_line);
-        let (index, _, _) = self.line2state(prompt_line, false);
+        let (index, _, _) = self.line2state(prompt_line, false, false);
         self.match_prompt(index)
     }
 
@@ -96,7 +125,7 @@ impl DeviceHandler {
     pub fn read_more(&self, line: &str) -> bool {
         let sanitized_line = sanitize_terminal_text(line);
         let prompt_line = latest_terminal_fragment(&sanitized_line);
-        let (index, _, _) = self.line2state(prompt_line, false);
+        let (index, _, _) = self.line2state(prompt_line, false, false);
         index == 1
     }
 
@@ -115,7 +144,7 @@ impl DeviceHandler {
     pub fn read_sys_prompt(&mut self, line: &str) -> bool {
         let sanitized_line = sanitize_terminal_text(line);
         let prompt_line = latest_terminal_fragment(&sanitized_line);
-        let (index, _, _) = self.line2state(prompt_line, false);
+        let (index, _, _) = self.line2state(prompt_line, false, true);
         self.match_sys_prompt(index)
     }
 
@@ -130,7 +159,7 @@ impl DeviceHandler {
     ) -> Result<Option<(String, bool)>, ConnectError> {
         let sanitized_line = sanitize_terminal_text(line);
         let prompt_line = latest_terminal_fragment(&sanitized_line);
-        let (_, input, _) = self.line2state(prompt_line, false);
+        let (_, input, _) = self.line2state(prompt_line, false, false);
         if let Some((is_dyn, s, is_record)) = self.input_map.get(input) {
             if *is_dyn {
                 if let Some(cmd) = self.dyn_param.get(s) {

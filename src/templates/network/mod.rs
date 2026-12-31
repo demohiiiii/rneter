@@ -568,6 +568,8 @@ mod tests {
             assert_eq!(array.current_state(), state, "Array prompt: {prompt:?}");
             assert_eq!(array.current_sys(), sys, "Array prompt: {prompt:?}");
         }
+        assert!(array.read_sys_prompt("vs1$"));
+        assert!(array.requests_sys_prompt(&["VSiteEnable"]));
 
         let mut topsec = topsec().expect("create TopSec handler");
         for prompt in ["TopsecOS#", "TopsecOS%"] {
